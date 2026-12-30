@@ -38,7 +38,7 @@ def bundle(tag):
     binary = "glitty.exe" if os.name == "nt" else "glitty"
     files = {binary: Path("target/release") / binary}
     for pattern in ("LICENSE", "README*.md", "docs/*.md", "benchmarks/*.csv",
-                    "integrations/*.ps1", "crates/glitty/config.example.json"):
+                    "crates/glory-term/integrations/*.ps1", "crates/glitty/config.example.json"):
         for path in Path(".").glob(pattern):
             files[path.as_posix()] = path
     out = Path("target/dist")

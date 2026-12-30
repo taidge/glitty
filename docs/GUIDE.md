@@ -34,11 +34,11 @@ Linux 和 macOS 默认使用 `$SHELL`，未设置则使用 `/bin/sh`。配置文
 支持 [OSC 7 工作目录](https://ghostty.org/docs/vt/osc/7) 和 [OSC 133 命令标记](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)。若 Shell 已发送这些序列，无需额外配置。Windows PowerShell 可在项目目录启动 Glitty 并为每个新会话加载可选脚本。
 
 ```powershell
-$hook = (Resolve-Path .\integrations\glitty.ps1).Path
+$hook = (Resolve-Path .\crates\glory-term\integrations\glitty.ps1).Path
 .\target\release\glitty.exe powershell.exe -NoLogo -NoExit -File $hook
 ```
 
-也可在现有 PowerShell 会话中运行 `. .\integrations\glitty.ps1`。脚本包装当前提示符，报告本地目录、提示符边界与上次命令状态，不修改用户配置文件。它不接管 PSReadLine，缺少输出起点标记时跳转只选择输入所在的逻辑行，PowerShell 非原生错误的数字状态为近似值。自定义提示符若已有同类集成，请避免重复加载。
+也可在现有 PowerShell 会话中运行 `. .\crates\glory-term\integrations\glitty.ps1`。脚本包装当前提示符，报告本地目录、提示符边界与上次命令状态，不修改用户配置文件。它不接管 PSReadLine，缺少输出起点标记时跳转只选择输入所在的逻辑行，PowerShell 非原生错误的数字状态为近似值。自定义提示符若已有同类集成，请避免重复加载。
 
 Glitty 不从终端文字推断目录。远端主机、UNC、非法路径和失效目录不会作为新会话的工作目录。目录由当前进程报告，建议只在可信会话中使用。重排网格或切换备用屏幕会清空旧命令定位标记，已有回滚文本仍可用搜索定位。
 

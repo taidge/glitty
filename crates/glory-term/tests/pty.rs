@@ -131,9 +131,12 @@ fn shell_reports_local_directory_and_status() {
         r#"$u=([uri]$pwd.Path).AbsoluteUri; $e=[char]27; $b=[char]7; [Console]::Write("$e]7;$u$b$e]133;D;42$b$e]133;A$b"); Write-Host 'REPORTED'; [Console]::ReadLine() | Out-Null"#.into()],cwd:dir.clone()};
     let mut s = Session::spawn(&cmd, Geometry::new(80, 12, 9., 20.), || {}).unwrap();
     wait_for(&mut s, "REPORTED");
-    let reported = s.directory();
+    // Windows may shorten TEMP to an 8.3 path while PowerShell reports
+    // the long name. Resolve both while the directory still exists.
+    let expected = dir.canonicalize().unwrap();
+    let reported = s.directory().unwrap().canonicalize().unwrap();
     let status = s.exit_status();
-    let child = s.child_directory(&fallback);
+    let child = s.child_directory(&fallback).canonicalize().unwrap();
     s.input("\r".into());
     let start = Instant::now();
     while !s.exited() && start.elapsed() < Duration::from_secs(3) {
@@ -143,17 +146,15 @@ fn shell_reports_local_directory_and_status() {
     std::fs::remove_dir(&dir).unwrap();
     assert_eq!(s.child_directory(&fallback), fallback);
     drop(s);
-    assert_eq!((reported, status), (Some(dir.clone()), Some(42)));
-    assert_eq!(child, dir);
+    assert_eq!(status, Some(42));
+    assert_eq!(reported, expected);
+    assert_eq!(child, expected);
 }
 
 #[test]
 fn powershell_hook_follows_location_and_feeds_a_child_session() {
     let base = std::env::current_dir().unwrap();
-    let hook = base
-        .join("../../integrations/glitty.ps1")
-        .canonicalize()
-        .unwrap();
+    let hook = base.join("integrations/glitty.ps1").canonicalize().unwrap();
     let mut cmd = Command {
         program: "powershell.exe".into(),
         args: vec![
