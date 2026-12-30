@@ -1,0 +1,4 @@
+﻿round,mode,grid,adapter,visible_mib,minimized_mib,resumed_mib,resume_ms
+1,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · D3D11,56.863,40.301,59.316,89.318
+2,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · D3D11,56.785,40.473,59.281,91.403
+3,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · D3D11,57.16,40.758,59.535,94.317

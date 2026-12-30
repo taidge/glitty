@@ -1,0 +1,15 @@
+.viewport {position:relative; width:100%;height:100%;cursor:text;overflow:hidden;}
+.run,.measure,.ime {
+  font:var(--font)/var(--line) var(--mono);
+  font-variant-ligatures:none; font-kerning:none; white-space:pre !important;
+  letter-spacing:0; direction:ltr; unicode-bidi:isolate-override;
+}
+.run { display:block; overflow:visible; }
+.run.bold {font-weight:bold;}
+.run.italic {font-style:italic;}
+.run.under {text-decoration:underline;}
+.run.strike {text-decoration:line-through;}
+.run.strike.under {text-decoration:underline line-through;}
+.run.beam {box-shadow:inset 2px 0 var(--mint);}
+.run.line {box-shadow:inset 0 -2px var(--mint);}
+.run.hollow {outline:1px solid var(--mint);outline-offset:-1px;}

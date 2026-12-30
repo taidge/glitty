@@ -1,0 +1,50 @@
+[package]
+name = "glitty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["terminal", "shell", "pty", "glory"]
+categories = ["command-line-utilities", "gui"]
+description = "A desktop terminal built with Glory and Alacritty"
+
+[[test]]
+name = "native"
+path = "src/native.rs"
+harness = false
+
+[dependencies]
+glory = { workspace = true, features = ["wry", "apace-raster"] }
+glory-term.workspace = true
+tao = "=0.38.0"
+softbuffer = "0.4.8"
+anyrender = "=0.14.0"
+anyrender_vello_cpu = "=0.18.0"
+bytemuck = { version = "1", features = ["derive"] }
+peniko = "=0.6.1"
+kurbo = "=0.13.1"
+skrifa = "=0.44.0"
+wgpu = "=30.0.2"
+wgpu_context = "=0.10.0"
+rustc-hash = "2"
+pollster = "0.4"
+wry = "=0.58.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+arboard = { version = "3.7.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs"] }
+
+[target.'cfg(windows)'.build-dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D_Fxc"] }
+
+[dev-dependencies]
+png = "0.18"
+
+[target.'cfg(windows)'.dev-dependencies]
+webview2-com = "0.39"
+windows = {version="0.62",features=["Win32_UI_Shell","Win32_System_Com"]}

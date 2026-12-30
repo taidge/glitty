@@ -1,0 +1,4 @@
+﻿round,mode,grid,adapter,visible_mib,minimized_mib,resumed_mib,resume_ms
+1,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · Vulkan,118.336,118.336,119.723,22.776
+2,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · Vulkan,118.289,118.289,119.641,24.355
+3,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · Vulkan,118.699,118.699,120.02,18.209

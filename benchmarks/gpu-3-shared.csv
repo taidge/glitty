@@ -1,0 +1,4 @@
+﻿round,mode,grid,adapter,windows,devices,idle_mib,idle_ws_mib
+1,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · D3D11,3,1,81.312,98.434
+2,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · D3D11,3,1,81.652,99.156
+3,gpu,110 × 26,Intel(R) Arc(TM) 140T GPU (16GB) · D3D11,3,1,81.754,98.59
