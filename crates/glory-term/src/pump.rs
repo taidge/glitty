@@ -78,22 +78,56 @@ fn drive(
             decoder.timeout(&mut model.lock());
             listener.send_event(Event::Wakeup);
         }
+        let exit = !events.is_empty() && pty.next_child_event().is_some();
         for msg in rx.try_iter() {
             match msg {
                 Msg::Shutdown => return Ok(()),
                 Msg::Input(bytes) => pending.extend(bytes.iter().copied()),
-                Msg::Resize(size) => pty.on_resize(size),
+                Msg::Resize(size) if !exit => pty.on_resize(size),
+                Msg::Resize(_) => (),
             }
         }
-        let exit = !events.is_empty() && pty.next_child_event().is_some();
         if exit || events.iter().any(|e| e.readable) {
             let mut processed = 0;
+            // ConPTY posts child exit independently of its output reader.
+            // Alacritty maps both "pending" and EOF to a zero-byte read.
+            // Give the pipe a short quiet period after the final packet,
+            // bounded even if a descendant keeps the console open.
+            #[cfg(windows)]
+            let drain_until = exit.then(|| Instant::now() + std::time::Duration::from_millis(250));
+            #[cfg(windows)]
+            let mut idle_since = None;
             loop {
                 match pty.reader().read(&mut buffer) {
+                    #[cfg(windows)]
+                    Ok(0) if exit => {
+                        let start = *idle_since.get_or_insert_with(Instant::now);
+                        let quiet = start + std::time::Duration::from_millis(50);
+                        let until = quiet.min(drain_until.unwrap());
+                        let remaining = until.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        events.clear();
+                        // Notifications (e.g. a resize) can wake the poller early.
+                        // Always read once more, even when the wait times out.
+                        if let Err(e) = poll.wait(&mut events, Some(remaining))
+                            && e.kind() != io::ErrorKind::Interrupted
+                        {
+                            break;
+                        }
+                    }
                     Ok(0) => break,
                     Ok(n) => {
                         decoder.push(&mut model.lock(), &buffer[..n]);
                         processed += n;
+                        #[cfg(windows)]
+                        if let Some(until) = drain_until {
+                            idle_since = None;
+                            if Instant::now() >= until {
+                                break;
+                            }
+                        }
                         if !exit && processed >= 65536 {
                             break;
                         }

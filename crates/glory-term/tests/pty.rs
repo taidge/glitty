@@ -100,7 +100,7 @@ fn output_survives_fast_exit_and_resize() {
         ],
         cwd: std::env::current_dir().unwrap(),
     };
-    for immediate in [false, true] {
+    for immediate in [false, true].into_iter().cycle().take(8) {
         let mut s = Session::spawn(&cmd, Geometry::new(100, 30, 9., 21.), || {}).unwrap();
         if immediate {
             s.resize(Geometry::new(48, 30, 9., 21.));
