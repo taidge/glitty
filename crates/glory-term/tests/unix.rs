@@ -60,8 +60,9 @@ fn unix_png_and_negotiated_keyboard_round_trip() {
     let mut png = png::Encoder::new(&mut bytes, 1, 1).write_header().unwrap();
     png.write_image_data(&[20]).unwrap();
     png.finish().unwrap();
+    // BSD and GNU od use different padding between hex bytes.
     let script = format!(
-        r#"stty raw -echo; printf '\033]1337;File=inline=1:{}\007\033[>1uREADY'; od -An -tx1 -N 7; printf '\033[<u'"#,
+        r#"stty raw -echo; printf '\033]1337;File=inline=1:{}\007\033[>1uREADY'; od -An -tx1 -N 7 | tr -s ' '; printf '\033[<u'"#,
         STANDARD.encode(bytes)
     );
     let cmd = Command {
