@@ -147,6 +147,22 @@ pub struct Run {
     pub(crate) paint: Paint,
 }
 impl Run {
+    #[cfg(feature = "glory-view")]
+    pub(crate) fn show_hint(&mut self, suffix: &str, palette: &Palette) -> Option<()> {
+        use unicode_width::UnicodeWidthStr;
+        let width = suffix.width();
+        if width == 0 || self.col + width > usize::from(self.geometry.cols) || self.text != " " {
+            return None;
+        }
+        self.cells = width;
+        self.text = suffix.to_owned();
+        self.paint.cursor = CursorShape::Beam;
+        self.paint.flags = Flags::ITALIC;
+        self.paint.fg = palette.dim(rgb(palette.foreground));
+        self.paint.default_bg = true;
+        Some(())
+    }
+
     /// Colors for cells which need no shaping, decoration or synthetic weight.
     /// All other runs stay in the general-purpose viewport.
     pub fn grid_colors(&self) -> Option<([u8; 3], Option<[u8; 3]>)> {

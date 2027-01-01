@@ -80,6 +80,8 @@ mod submit;
 pub mod history;
 #[path = "model/html.rs"]
 mod html;
+#[path = "model/suggestions.rs"]
+pub mod suggestions;
 
 #[path = "model/links.rs"]
 pub mod links;

@@ -167,9 +167,16 @@ impl Style {
     }
 }
 
-fn prompt_at(display: &Display) -> Option<Prompt> {
+pub(crate) fn prompt_at(display: &Display) -> Option<Prompt> {
     let generation = display.activity.reading_prompt()?;
-    let (start, column) = display.idle_prompt()?;
+    read_at(display, generation, display.idle_prompt()?)
+}
+
+pub(crate) fn read_at(
+    display: &Display,
+    generation: u64,
+    (start, column): crate::Point,
+) -> Option<Prompt> {
     let grid = display.term.grid();
     let mode = display.term.mode();
     if grid.display_offset() != 0

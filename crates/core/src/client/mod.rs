@@ -274,6 +274,23 @@ impl Session {
             .get_or_insert_with(|| Arc::new(self.snapshot()))
             .clone()
     }
+    #[cfg(feature = "glory-view")]
+    pub(crate) fn paint_suggestion(
+        &self,
+        display: &Display,
+        hint: &crate::suggestions::Suggestion,
+    ) -> Option<Vec<Run>> {
+        if self.live.is_some() {
+            return None;
+        }
+        let mut runs = screen::runs(&display.term, self.geometry, true, &self.palette, |_| false);
+        let cursor = runs
+            .iter_mut()
+            .find(|r| r.is_cursor() && (r.row, r.col) == (hint.row, hint.col))?;
+        cursor.show_hint(&hint.suffix, &self.palette)?;
+        Some(runs)
+    }
+
     pub fn snapshot(&self) -> Vec<Run> {
         let display = self.model();
         let mut hits = self.live.as_ref().map(|s| s.highlights(&display));

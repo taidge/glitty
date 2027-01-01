@@ -42,6 +42,7 @@ pub struct PaneView {
     pub multiple: bool,
     pub report_all: bool,
     pub runs: std::sync::Arc<Vec<Run>>,
+    pub suggestion: Option<glitty_core::suggestions::Suggestion>,
 }
 
 impl PaneView {

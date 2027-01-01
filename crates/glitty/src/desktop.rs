@@ -133,6 +133,7 @@ struct Pane {
     start_dir: PathBuf,
     reported_dir: Option<PathBuf>,
     session: Session,
+    history: glitty_core::suggestions::History,
     read_only: bool,
 }
 
@@ -293,6 +294,7 @@ impl Desktop {
                     start_dir: cmd.cwd,
                     reported_dir: None,
                     session,
+                    history: Default::default(),
                     read_only: false,
                 })
             }
@@ -462,6 +464,11 @@ impl Desktop {
         false
     }
     fn apply_settings(&mut self, next: Settings, message: &str) {
+        if !next.command_suggestions {
+            for pane in self.tabs.iter_mut().flat_map(|tab| tab.panes.values_mut()) {
+                pane.history.clear();
+            }
+        }
         if next.session() != self.settings.session() {
             for tab in &mut self.tabs {
                 for pane in tab.panes.values_mut() {
@@ -754,6 +761,25 @@ impl Desktop {
                 if event == 1 && key == "Enter" && self.current().exited() {
                     self.open(true);
                 } else {
+                    if self.settings.command_suggestions && event == 1 && !ctrl && !alt && !shift {
+                        let tab = &mut self.tabs[self.active];
+                        let pane = tab.panes.get_mut(&tab.focused).unwrap();
+                        if key == "Enter" {
+                            pane.session.remember_command(&mut pane.history);
+                        } else if key == "ArrowRight"
+                            && self.ui.panes.with(|views| {
+                                views
+                                    .iter()
+                                    .find(|view| view.focused && view.id == tab.focused)
+                                    .and_then(|view| view.suggestion.as_ref())
+                                    .is_some_and(|shown| {
+                                        pane.session.accept_suggestion(&pane.history, shown)
+                                    })
+                            })
+                        {
+                            return false;
+                        }
+                    }
                     self.current().key_event(&key, ctrl, alt, shift, event);
                 }
             }
@@ -899,13 +925,28 @@ impl Desktop {
         let views = tab
             .visible(self.area)
             .into_iter()
-            .map(|(id, rect)| ui::PaneView {
-                id,
-                rect,
-                focused: id == tab.focused,
-                multiple: tab.panes.len() > 1 && !tab.zoom,
-                report_all: tab.panes[&id].session.report_all_keys(),
-                runs: tab.panes[&id].session.frame(),
+            .map(|(id, rect)| {
+                let pane = &tab.panes[&id];
+                let hint = (id == tab.focused
+                    && !pane.read_only
+                    && self.settings.command_suggestions
+                    && self.pending.is_none()
+                    && !self.ui.find.get())
+                .then(|| pane.session.suggested_frame(&pane.history))
+                .flatten();
+                let (runs, suggestion) = match hint {
+                    Some((runs, hint)) => (runs, Some(hint)),
+                    None => (pane.session.frame(), None),
+                };
+                ui::PaneView {
+                    id,
+                    rect,
+                    focused: id == tab.focused,
+                    multiple: tab.panes.len() > 1 && !tab.zoom,
+                    report_all: tab.panes[&id].session.report_all_keys(),
+                    runs,
+                    suggestion,
+                }
             })
             .collect();
         set_changed(self.ui.tabs, tabs);
