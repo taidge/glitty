@@ -130,17 +130,24 @@ if ($env:GLITTY_HAN) {
     $han = -join [char[]](0x4e00..0x6dff)
     $han += $han.Substring(0,24)
 }
+$prefixes=@('ku','kub','kube','kubec','kubect','kubec','kube','kub')
 foreach($rate in 60,120,121) {
     $watch=[Diagnostics.Stopwatch]::StartNew()
-    for($n=0;$n -lt 240;$n++) {
-        $deadline=1000.0*$n/[Math]::Min([int]$rate,120)
+    $typing=($rate -eq 121 -and $env:GLITTY_HINTS)
+    $count=if ($typing) {60} else {240}
+    $hz=if ($typing) {20} else {[Math]::Min([int]$rate,120)}
+    for($n=0;$n -lt $count;$n++) {
+        $deadline=1000.0*$n/$hz
         # Sleep(1) can round up to 16 ms on Windows, grouping 120 Hz writes in pairs.
         while ($watch.Elapsed.TotalMilliseconds -lt $deadline) { [Threading.Thread]::SpinWait(1000) }
         if ($env:GLITTY_HAN) { $payload = "中文终端性能测试"+$han.Substring(($n*24)%8192,24) }
         $us=[long](([DateTime]::UtcNow.Ticks-621355968000000000L) / 10)
         $line="mark-$rate-$n-$us- abcdef 0123456789 中文输出 abcdef"
         if ($env:GLITTY_HAN) { $line="mark-$rate-$n-$us- $payload" }
-        if($rate -eq 121) {
+        if($typing) {
+            $prompt='$ '+$prefixes[$n%8]
+            [Console]::Write(([char]13).ToString()+$line+[Environment]::NewLine+$prompt)
+        } elseif($rate -eq 121) {
             [Console]::Write(([char]13).ToString()+$line.PadRight(70))
         } else {
             [Console]::WriteLine($line)
@@ -160,6 +167,7 @@ pub struct Comparison {
     resumed: u128,
     rows: Vec<(u32, u32, u128, u128, u128)>,
     han_seen: bool,
+    hint_frames: usize,
 }
 impl Comparison {
     pub fn tick(&mut self, window: &tao::window::Window) -> bool {
@@ -235,6 +243,7 @@ impl Comparison {
                         .count()
                         == 24;
                 }
+                self.hint_frames += usize::from(rate == 121 && pane.suggestion.is_some());
                 self.rows.push((rate, n, sent, now, draw));
             }
             if !contains("GLITTY_FINISHED") {
@@ -242,7 +251,7 @@ impl Comparison {
             }
             let data = serde_json::json!({
                 "ready_us": self.ready, "adapter": adapter,
-                "han_seen": self.han_seen, "grid": ui.size.get(), "frames": self.rows
+                "hint_frames":self.hint_frames, "han_seen": self.han_seen, "grid": ui.size.get(), "frames": self.rows
             });
             println!("GLITTY_RESULT {data}");
             true

@@ -58,7 +58,10 @@ impl Document {
         if gpu
             && let [pane] = panes.as_slice()
             && let Some(first) = pane.runs.first()
-            && pane.runs.iter().all(|r| r.grid_colors().is_some())
+            && pane
+                .runs
+                .iter()
+                .all(|r| r.grid_colors().is_some() || r.grid_hint_caret().is_some())
         {
             let needs_han = pane.runs.iter().any(|r| !r.text.is_ascii());
             let mut shell = pane.clone();
@@ -193,7 +196,12 @@ impl Template {
         let mut i = 0;
         while i < runs.len() {
             let r = &runs[i];
-            let (fg, bg) = r.grid_colors()?;
+            let caret = r.grid_hint_caret();
+            let (fg, bg) = if caret.is_some() {
+                (r.foreground(), None)
+            } else {
+                r.grid_colors()?
+            };
             let wide = !r.text.is_ascii();
             let proto = if wide {
                 self.han.as_ref()?
@@ -204,6 +212,15 @@ impl Template {
             let top = (r.row as f64 * ch).round();
             let left = (r.col as f64 * cw).round();
             let transform = proto.transform * Affine::translate((left, top));
+            if let Some(beam) = caret {
+                out.fill(
+                    peniko::Fill::NonZero,
+                    transform,
+                    color(beam),
+                    None,
+                    &Rect::new(0., 0., cw.min(2.), ch),
+                );
+            }
             if let Some(bg) = bg {
                 let width = ((r.col + r.cells) as f64 * cw).round() - left;
                 out.fill(

@@ -107,6 +107,7 @@ impl CellPaint {
             default_bg: !block && self.background.is_none(),
             flags,
             cursor,
+            hint: false,
         }
     }
 }

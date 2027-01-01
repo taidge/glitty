@@ -208,7 +208,7 @@ impl crate::Session {
         let display = self.terminal.shared.source.0.lock().ok()?;
         let hint = history.suggest(&display)?;
         let runs = self.paint_suggestion(&display, &hint)?;
-        Some((std::sync::Arc::new(runs), hint))
+        Some((runs, hint))
     }
 
     /// Queue just the suffix, never Enter. On a stale, declined or repeated

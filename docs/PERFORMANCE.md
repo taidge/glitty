@@ -323,3 +323,19 @@ try {
 ```
 
 以 devicePixelRatio 除以 Tao 窗口缩放因子，测得三档分别为 1.020、1.530、2.040，相对首档为 1、1.5、2。测试要求相对请求值的误差小于 2.5%。在每档 WebView2 页面缩放下检查中文宽度、真实选区文字和颜色、光标与输入锚点位置。另需在 Windows 显示设置的 100%、150%、200% 下人工验收。每档在两个窗格中用中文输入法输入、取消和提交，确认候选窗跟随行首及行尾光标，文字仅提交一次。拖选中英文混排行，并比对复制结果。保持窗口可见，在持续输出下用显示帧跟踪工具检查实际呈现间隔。
+
+## Command suggestion replay
+
+On Windows, run both commands on the same GPU and compare the medians after warmup.
+
+```powershell
+python tools/compare.py --modes gpu --rounds 3 --hints on
+python tools/compare.py --modes gpu --rounds 3 --hints off
+```
+
+The final phase replaces the in-place workload with 60 prompt updates at 20 Hz.
+The fixture cycles through prefixes of `kubectl` and records how many sampled
+frames actually show a suggestion. Check `hint_frames`, `p95_local`, `layouts`
+and `fallbacks`. The latter two count the whole run. The native grid draws
+simple ASCII hints in dim upright text with a separate beam. Complex scripts
+and terminal styling continue through the shaped renderer.

@@ -1163,7 +1163,11 @@ pub(crate) fn run_with(cmd: Command, restore: bool, forced: Option<Backend>) -> 
     tao::platform::windows::EventLoopBuilderExtWindows::with_any_thread(&mut event_builder, true);
     let mut events = event_builder.build();
     let (settings, startup_warning) = if cfg!(test) {
-        (Settings::default(), None)
+        let mut settings = Settings::default();
+        if std::env::var("GLITTY_HINTS").as_deref() == Ok("off") {
+            settings.command_suggestions = false;
+        }
+        (settings, None)
     } else {
         match Settings::load() {
             Ok(s) => (s, None),
@@ -1832,6 +1836,14 @@ fn compare_renderers() {
             } else {
                 let han = std::env::var_os("GLITTY_HAN").is_some();
                 crate::bench::COMPARE
+                    .replace(
+                        "$env:GLITTY_HINTS",
+                        if std::env::var_os("GLITTY_HINTS").is_some() {
+                            "$true"
+                        } else {
+                            "$false"
+                        },
+                    )
                     .replace("$env:GLITTY_HAN", if han { "$true" } else { "$false" })
             },
         ],

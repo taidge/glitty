@@ -134,6 +134,7 @@ pub(crate) struct Paint {
     pub(crate) default_bg: bool,
     pub(crate) flags: Flags,
     pub(crate) cursor: CursorShape,
+    pub(crate) hint: bool,
 }
 
 /// One contiguous, uniformly styled span. Coordinates are measured in cells.
@@ -157,10 +158,21 @@ impl Run {
         self.cells = width;
         self.text = suffix.to_owned();
         self.paint.cursor = CursorShape::Beam;
+        self.paint.hint = true;
+        self.paint.bg = rgb(palette.cursor);
         self.paint.flags = Flags::ITALIC;
         self.paint.fg = palette.dim(rgb(palette.foreground));
         self.paint.default_bg = true;
         Some(())
+    }
+
+    /// A simple command hint can be drawn with dim fixed-pitch text and
+    /// a separate caret. Real terminal italics and beam cursors still shape.
+    pub fn grid_hint_caret(&self) -> Option<[u8; 3]> {
+        (self.paint.hint
+            && self.text.len() == self.cells
+            && self.text.bytes().all(|b| matches!(b, 32..=126)))
+        .then_some([self.paint.bg.r, self.paint.bg.g, self.paint.bg.b])
     }
 
     /// Colors for cells which need no shaping, decoration or synthetic weight.
@@ -203,6 +215,7 @@ impl Run {
                 default_bg: true,
                 flags: Flags::empty(),
                 cursor: CursorShape::Hidden,
+                hint: false,
             },
         }
     }
@@ -352,6 +365,7 @@ pub(super) fn runs<T: EventListener>(
                 && cursor != CursorShape::Block,
             flags,
             cursor,
+            hint: false,
         };
         // Anchor wide and combining characters individually so font fallback cannot
         // move the cells that follow. Blank default cells need no widget.
