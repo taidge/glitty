@@ -7,6 +7,16 @@ fn stream() -> Stream {
 }
 
 #[test]
+fn ansi_redraw_can_end_in_split_osc_and_string_terminator() {
+    let mut s = stream();
+    let redraw = b"\x1b[H\x1b[32mstatus\x1b[0m\r\n\x1b";
+    assert_eq!(&*s.filter(redraw), redraw);
+    assert_eq!(&*s.filter(b"]99;i=a;done\x1b"), b"]99;\x1b");
+    assert_eq!(&*s.filter(b"\\plain"), b"\\plain");
+    assert_eq!(s.drain().unwrap(), ["i=a;done"]);
+}
+
+#[test]
 fn all_splits_preserve_vt_bytes_semicolons_utf8_and_order() {
     let payload = format!("i=task;{}完成", "a;".repeat(20));
     let wire = format!("A\x1b]633;A\x07B\x1b]99;{payload}\x1b\\\x1b]99;p=body;done\x07C");
