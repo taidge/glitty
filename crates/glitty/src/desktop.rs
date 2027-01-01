@@ -442,7 +442,13 @@ impl Desktop {
     }
     fn input_result(&mut self, result: std::result::Result<(), String>) {
         if let Err(err) = result {
-            self.notify(format!("Input not sent · {err}"));
+            // A later Enter must never submit a line with missing bytes.
+            // Require an explicit unlock, even after the queue drains.
+            let tab = &mut self.tabs[self.active];
+            tab.panes.get_mut(&tab.focused).unwrap().read_only = true;
+            self.notify(format!(
+                "Input not sent · {err} · Review line before unlocking"
+            ));
         }
     }
     fn paste(&mut self, s: String) {
@@ -1722,6 +1728,12 @@ fn check_model(d: &mut Desktop) {
     d.action(Action::Zoom);
     d.action(Action::Move(Direction::Right));
     assert_eq!(d.tab().focused, second);
+    assert!(!d.pane().read_only);
+    d.input_result(Err("Terminal input queue is full".into()));
+    assert!(d.pane().read_only);
+    d.action(Action::Key("Enter".into(), false, false, false, 1));
+    assert!(d.pane().read_only);
+    d.action(Action::ReadOnly);
     assert!(!d.pane().read_only);
     d.paste("sample\ntext".into());
     d.action(Action::Move(Direction::Left));
