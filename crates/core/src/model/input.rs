@@ -12,17 +12,43 @@ use std::{
 #[derive(Debug)]
 pub(crate) enum Input {
     Direct(Vec<u8>),
+    Paste(Vec<u8>, PasteGuard),
     Automatic(Vec<u8>, Weak<()>),
 }
 
-impl Input {
-    /// Check the approval at dequeue time too. Removing the rules while
-    /// the PTY is backed up invalidates even a subsequently identical set.
-    pub(super) fn into_bytes(self) -> Option<Vec<u8>> {
-        match self {
-            Self::Direct(bytes) => Some(bytes),
-            Self::Automatic(bytes, permit) => permit.upgrade().map(|_| bytes),
+#[derive(Debug)]
+pub(crate) struct PasteGuard(pub Weak<crate::runtime::Shared>, pub bool);
+impl PasteGuard {
+    pub(crate) fn valid(&self) -> bool {
+        let Some(shared) = self.0.upgrade() else {
+            return false;
+        };
+        let mode = shared
+            .source
+            .0
+            .lock()
+            .unwrap()
+            .term
+            .mode()
+            .contains(crate::TermMode::BRACKETED_PASTE);
+        if mode != self.1 {
+            (shared.notify)(crate::Event::PasteCancelled);
+            return false;
         }
+        true
+    }
+}
+impl Input {
+    pub(crate) fn parts(self) -> Option<(Vec<u8>, Option<PasteGuard>)> {
+        match self {
+            Self::Direct(bytes) => Some((bytes, None)),
+            Self::Automatic(bytes, permit) => permit.upgrade().map(|_| (bytes, None)),
+            Self::Paste(bytes, guard) => Some((bytes, Some(guard))),
+        }
+    }
+    pub(super) fn into_bytes(self) -> Option<Vec<u8>> {
+        let (bytes, guard) = self.parts()?;
+        guard.is_none_or(|g| g.valid()).then_some(bytes)
     }
 }
 

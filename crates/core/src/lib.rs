@@ -158,6 +158,7 @@ pub struct Frame {
 pub enum Event {
     Changed,
     AutoRepliesStopped,
+    PasteCancelled,
     Process(Foreground),
     Exit(String),
 }

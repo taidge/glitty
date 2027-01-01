@@ -43,7 +43,7 @@ Mount `view.widget(scope)` in a Glory tree. The wake callback should schedule wo
 
 - `spawn()` waits for startup. `start()` reports asynchronous success or failure through changes. `ExitReason` describes the process, while `Session::exit_status()` reports a shell command marker.
 - `Session::rebind()` invalidates old input handles and paste approvals. Drop the view to detach it. Call `Session::close()` to shut down the PTY and wait for the returned receiver off the UI thread.
-- Use `Controller::prepare_paste`, review its decision and consume the ticket with `confirm_paste`. Dropping the ticket cancels it. The driver checks bracketed mode again before writing.
+- Use `Controller::prepare_paste`, review its decision and consume the ticket with `confirm_paste`. Dropping the ticket cancels it. The driver checks bracketed mode again before writing. If the mode changed in the queue, the driver discards the paste and reports `Changes::paste_cancelled`. A partial write always finishes the original sequence.
 - Image previews, notification capture, automatic replies and startup scripts are opt-in. Review notification actions and validate reported directories in the host. Replay restores sanitized display history only.
 - `Geometry::new` takes columns first, then rows and pixel cell dimensions. Buffer points are absolute row and column pairs. The maximum grid is 600 columns by 300 rows.
 

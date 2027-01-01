@@ -376,16 +376,17 @@ impl Terminal {
     }
 
     pub(crate) fn enqueue(&self, bytes: Vec<u8>) -> Result<(), String> {
+        self.enqueue_input(input::Input::Direct(bytes))
+    }
+    fn enqueue_input(&self, message: input::Input) -> Result<(), String> {
         if self.shared.exited.load(Ordering::Acquire) || self.shared.closing.load(Ordering::Acquire)
         {
             return Err("Shell has exited".into());
         }
-        self.input
-            .try_send(input::Input::Direct(bytes))
-            .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => "Terminal input queue is full".to_owned(),
-                mpsc::TrySendError::Disconnected(_) => "Terminal input closed".to_owned(),
-            })?;
+        self.input.try_send(message).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => "Terminal input queue is full".to_owned(),
+            mpsc::TrySendError::Disconnected(_) => "Terminal input closed".to_owned(),
+        })?;
         self.wake_worker();
         Ok(())
     }
@@ -448,7 +449,14 @@ impl Terminal {
             } else {
                 data.into_bytes()
             };
-            self.enqueue(bytes)?;
+            if let Some(mode) = expected {
+                self.enqueue_input(input::Input::Paste(
+                    bytes,
+                    input::PasteGuard(Arc::downgrade(&self.shared), mode),
+                ))?;
+            } else {
+                self.enqueue(bytes)?;
+            }
         }
         self.resume_live_view();
         Ok(())
