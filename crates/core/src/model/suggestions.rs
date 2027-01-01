@@ -183,7 +183,7 @@ fn prompt(display: &Display) -> Option<completion::Prompt> {
 fn unmarked_start(line: &str) -> Option<usize> {
     static PROMPT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r"^(?:(?:[[:alnum:]_.-]+@[[:alnum:]_.-]+(?::[^\r\n$#%]*)?|\[[^\]\r\n]+@[^\]\r\n]+\]|[~/][^\r\n$#%]*)?[$#%] |(?:PS )?[a-zA-Z]:[\\/][^>]*> ?|PS /[^>]*> )"
+        r"^(?:(?:[[:alnum:]_.-]+@[[:alnum:]_.-]+(?::[^\r\n$#%]*)?|\[[^\]\r\n]+@[^\]\r\n]+\]|[~/][^\r\n$#%]*)?[$#%] |[a-zA-Z]:[\\/][^>]*>|PS (?:[a-zA-Z]:[\\/]|/)[^>]*> )"
     ).expect("basic shell prompts")
     });
     PROMPT.find(line).map(|m| m.end())

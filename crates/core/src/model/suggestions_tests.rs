@@ -144,6 +144,27 @@ fn hint_is_paint_only_and_accepts_once_without_enter() {
 }
 
 #[test]
+fn private_space_survives_prompt_detection() {
+    for prefix in [
+        r"C:\work>",
+        r"PS C:\work> ",
+        "PS /tmp> ",
+        "$ ",
+        "\x1b]133;A\x07>> \x1b]133;B\x07",
+    ] {
+        for (space, remember) in [("", true), (" ", false)] {
+            let mut model = terminal();
+            model.feed(format!("{prefix}{space}echo demo").as_bytes());
+            assert_eq!(
+                model.remember_command(&mut History::default()),
+                remember,
+                "{prefix:?} {space:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn full_queue_reports_rejections_without_recording_or_reordering() {
     use crate::{Session, client::Listener, mouse_tests::Harness};
     let mut h = Harness::new(1);
