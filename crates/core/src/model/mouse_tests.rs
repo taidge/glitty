@@ -5,7 +5,7 @@ use mouse::{Action, Button, Event as MouseEvent, Modifiers, State};
 
 pub(super) struct Harness {
     pub(super) term: Terminal,
-    writes: Receiver<crate::input::Input>,
+    pub(crate) writes: Receiver<crate::input::Input>,
     controls: Receiver<Control>,
 }
 
@@ -175,15 +175,16 @@ fn paste_uses_live_parser_mode_and_enqueues_one_indivisible_write() {
     assert!(t.bracketed_paste());
     t.paste("a\r\nb\n\x1b[201~z").unwrap();
     t.paste_checked("a\nb", true, Some(true)).unwrap();
+    h.expect(&["\x1b[200~a\rb\r␛[201~z\x1b[201~".as_bytes(), b"a\rb"]);
+    t.paste_checked("cancel", false, Some(true)).unwrap();
     h.feed(b"\x1b[?2004l");
+    assert!(h.writes.try_recv().unwrap().into_bytes().is_none());
     assert!(t.paste_checked("a\nb", false, Some(true)).is_err());
-    t.paste("plain\n").unwrap();
+    for _ in 0..3 {
+        t.paste("plain\n").unwrap();
+    }
     assert!(t.paste("full").is_err());
-    h.expect(&[
-        "\x1b[200~a\rb\r␛[201~z\x1b[201~".as_bytes(),
-        b"a\rb",
-        b"plain\r",
-    ]);
+    h.expect(&[b"plain\r".as_slice(); 3]);
     t.shared.exited.store(true, Ordering::Release);
     assert!(t.paste("late").is_err());
     h.expect(&[]);

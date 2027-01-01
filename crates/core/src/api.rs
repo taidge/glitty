@@ -34,6 +34,8 @@ pub struct Changes {
     pub title: Option<String>,
     pub directory: Option<Directory>,
     pub bell: Option<Instant>,
+    /// A queued approval became stale before the first PTY write.
+    pub paste_cancelled: bool,
     pub auto_replies_stopped: bool,
 }
 
@@ -41,6 +43,7 @@ pub struct Changes {
 pub(crate) struct Binding {
     current: Arc<RwLock<bool>>,
     pub(crate) geometry: Arc<Mutex<Option<Geometry>>>,
+    cancelled: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
     started: bool,
     ended: bool,
@@ -197,6 +200,8 @@ impl SessionBuilder {
         let notifier = listener.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let flag = stopped.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stale = cancelled.clone();
         let terminal = runtime::launch(
             spec,
             driver,
@@ -204,6 +209,9 @@ impl SessionBuilder {
             move |event| {
                 if matches!(event, Event::AutoRepliesStopped) {
                     flag.store(true, Ordering::Release);
+                }
+                if matches!(event, Event::PasteCancelled) {
+                    stale.store(true, Ordering::Release);
                 }
                 notifier.notify();
             },
@@ -214,6 +222,7 @@ impl SessionBuilder {
         .map_err(io::Error::other)?;
         let mut session = Session::attach(Arc::new(terminal), geometry, options, listener);
         session.binding.stopped = stopped;
+        session.binding.cancelled = cancelled;
         *session.binding.geometry.lock().unwrap() = Some(geometry);
         Ok(session)
     }
@@ -282,6 +291,7 @@ impl Session {
                 directory
             }),
             bell: self.terminal.take_bell(),
+            paste_cancelled: self.binding.cancelled.swap(false, Ordering::AcqRel),
             auto_replies_stopped: self.binding.stopped.swap(false, Ordering::AcqRel),
         }
     }

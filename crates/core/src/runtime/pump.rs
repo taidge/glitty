@@ -147,6 +147,7 @@ fn drive(
 // Do not flatten the queue into an unbounded byte deque when a child stalls.
 #[derive(Default)]
 struct Pending {
+    guard: Option<input::PasteGuard>,
     bytes: Vec<u8>,
     offset: usize,
 }
@@ -165,19 +166,27 @@ impl Pending {
                     self.offset = 0;
                     return Ok(false);
                 };
-                let Some(bytes) = input.into_bytes() else {
+                let Some((bytes, guard)) = input.parts() else {
                     continue;
                 };
                 self.bytes = bytes;
+                self.guard = guard;
                 self.offset = 0;
                 if self.bytes.is_empty() {
                     continue;
                 }
             }
+            // Retry the check after WouldBlock, but always finish a started bracket.
+            if self.guard.as_ref().is_some_and(|g| !g.valid()) {
+                self.guard = None;
+                self.bytes.clear();
+                continue;
+            }
             let end = self.bytes.len().min(self.offset + budget);
             match writer.write(&self.bytes[self.offset..end]) {
                 Ok(0) => break,
                 Ok(n) => {
+                    self.guard = None;
                     self.offset += n;
                     budget -= n;
                 }
@@ -291,5 +300,21 @@ mod tests {
         let mut tail = Vec::new();
         assert!(!Pending::default().write(&mut tail, &rx).unwrap());
         assert_eq!(tail, b"keep");
+    }
+
+    #[test]
+    fn paste_rechecks_after_block_but_finishes_partial_brackets() {
+        let h = crate::mouse_tests::Harness::new(2);
+        let mut pending = Pending::default();
+        h.term.paste_checked("stale", false, Some(false)).unwrap();
+        assert!(pending.write(&mut &mut [0u8; 0][..], &h.writes).unwrap());
+        h.feed(b"\x1b[?2004h");
+        h.term.paste_checked("ok", false, Some(true)).unwrap();
+        let mut start = [0; 2];
+        assert!(pending.write(&mut &mut start[..], &h.writes).unwrap());
+        h.feed(b"\x1b[?2004l");
+        let mut tail = start.to_vec();
+        assert!(!pending.write(&mut tail, &h.writes).unwrap());
+        assert_eq!(tail, b"\x1b[200~ok\x1b[201~");
     }
 }
