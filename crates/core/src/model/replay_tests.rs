@@ -175,7 +175,7 @@ fn restored_output_survives_real_pty_start_without_feeding_stdin() {
                 name: "Replay fixture".into(),
                 path,
                 args,
-                env: [("ENV".into(), None), ("BASH_ENV".into(), None)].into(),
+                env: crate::fixture_env(),
                 icon: None,
                 color: None,
                 override_name: false,
@@ -192,6 +192,7 @@ fn restored_output_survives_real_pty_start_without_feeding_stdin() {
     let deadline = Instant::now() + Duration::from_secs(25);
     for marker in ["PTY_READY", "FIRST=manual"] {
         while !contents(&terminal).contains(marker) {
+            crate::check_fixture(&terminal);
             assert!(Instant::now() < deadline, "missing {marker}");
             std::thread::sleep(Duration::from_millis(20));
         }

@@ -471,3 +471,19 @@ pub mod profiles;
 pub use foreground::Foreground;
 mod headless;
 pub use headless::{InputModes, TerminalModel};
+
+#[cfg(all(test, any(feature = "pty-portable", feature = "pty-alacritty")))]
+fn fixture_env() -> std::collections::BTreeMap<String, Option<String>> {
+    // Portable can unset variables. Alacritty can only override them.
+    let value = (!cfg!(feature = "pty-portable")).then(String::new);
+    [("ENV".into(), value.clone()), ("BASH_ENV".into(), value)].into()
+}
+
+#[cfg(all(test, any(feature = "pty-portable", feature = "pty-alacritty")))]
+fn check_fixture(term: &Terminal) {
+    if let Some(reason @ (ExitReason::StartupFailed(_) | ExitReason::IoError(_))) =
+        term.end_reason()
+    {
+        panic!("PTY fixture failed: {reason:?}");
+    }
+}

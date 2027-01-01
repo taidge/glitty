@@ -64,6 +64,10 @@ jobs:
           cargo +stable test --locked --release -p glitty-core --no-default-features --lib
           cargo +stable test --locked --release -p glitty-core --no-default-features --features pty-portable,pty-alacritty --test contract
           cargo +stable run --locked --release -p glitty-core --example embeddable
+      - name: Noninteractive PTY fixtures with the default driver
+        run: cargo +stable test --locked --release -p glitty-core --lib -- --ignored --test-threads=1 real_pty_bell real_pty_content_width restored_output_survives_real_pty
+      - name: Noninteractive PTY fixtures with the portable driver
+        run: cargo +stable test --locked --release -p glitty-core --no-default-features --features pty-portable --lib -- --ignored --test-threads=1 real_pty_bell real_pty_content_width restored_output_survives_real_pty
       - name: GTK WebView and Apace with two PTYs
         if: runner.os == 'Linux'
         run: |

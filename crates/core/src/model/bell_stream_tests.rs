@@ -149,7 +149,7 @@ fn real_pty_bell_reaches_a_hidden_session_without_a_frame_read() {
         name: "Bell fixture".into(),
         path,
         args,
-        env: [("ENV".into(), None), ("BASH_ENV".into(), None)].into(),
+        env: crate::fixture_env(),
         icon: None,
         color: None,
         override_name: false,
@@ -181,6 +181,7 @@ fn real_pty_bell_reaches_a_hidden_session_without_a_frame_read() {
             .flatten()
             .any(|span| span.text.contains("WAITING"))
     {
+        crate::check_fixture(&term);
         assert!(Instant::now() < deadline, "PTY did not reach input gate");
         thread::sleep(Duration::from_millis(10));
     }

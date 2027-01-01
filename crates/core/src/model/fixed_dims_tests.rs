@@ -114,7 +114,7 @@ fn real_pty_content_width_measures_reflowed_scrollback_without_scrolling() {
         name: "Width fixture".into(),
         path,
         args,
-        env: [("BASH_ENV".into(), None), ("ENV".into(), None)].into(),
+        env: crate::fixture_env(),
         icon: None,
         color: None,
         override_name: false,
@@ -125,6 +125,7 @@ fn real_pty_content_width_measures_reflowed_scrollback_without_scrolling() {
     let wait = |ready: fn(&Frame) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !ready(&term.frame()) {
+            crate::check_fixture(&term);
             assert!(Instant::now() < deadline, "timed out waiting for PTY frame");
             thread::sleep(Duration::from_millis(15));
         }
