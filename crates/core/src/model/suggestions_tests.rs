@@ -142,3 +142,24 @@ fn hint_is_paint_only_and_accepts_once_without_enter() {
     assert!(!s.accept_suggestion(&history, &shown));
     h.expect(&[b"t"]);
 }
+
+#[test]
+fn private_space_survives_prompt_detection() {
+    for prefix in [
+        r"C:\work>",
+        r"PS C:\work> ",
+        "PS /tmp> ",
+        "$ ",
+        "\x1b]133;A\x07>> \x1b]133;B\x07",
+    ] {
+        for (space, remember) in [("", true), (" ", false)] {
+            let mut model = terminal();
+            model.feed(format!("{prefix}{space}echo demo").as_bytes());
+            assert_eq!(
+                model.remember_command(&mut History::default()),
+                remember,
+                "{prefix:?} {space:?}"
+            );
+        }
+    }
+}
