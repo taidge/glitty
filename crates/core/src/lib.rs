@@ -467,4 +467,4 @@ pub mod foreground;
 pub mod profiles;
 pub use foreground::Foreground;
 mod headless;
-pub use headless::TerminalModel;
+pub use headless::{InputModes, TerminalModel};

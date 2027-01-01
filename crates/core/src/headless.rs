@@ -6,7 +6,53 @@ pub struct TerminalModel {
     replies: Receiver<input::Input>,
 }
 
+/// Live input protocols requested by the foreground application.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputModes {
+    pub application_cursor: bool,
+    pub bracketed_paste: bool,
+    pub focus: bool,
+    pub mouse: bool,
+    pub sgr_mouse: bool,
+    pub drag: bool,
+    pub motion: bool,
+}
+
 impl TerminalModel {
+    pub fn input_modes(&self) -> InputModes {
+        let m = self.display.term.mode();
+        InputModes {
+            application_cursor: m.contains(TermMode::APP_CURSOR),
+            bracketed_paste: m.contains(TermMode::BRACKETED_PASTE),
+            focus: m.contains(TermMode::FOCUS_IN_OUT),
+            mouse: m.intersects(TermMode::MOUSE_MODE),
+            sgr_mouse: m.contains(TermMode::SGR_MOUSE),
+            drag: m.contains(TermMode::MOUSE_DRAG),
+            motion: m.contains(TermMode::MOUSE_MOTION),
+        }
+    }
+
+    /// Positive values move towards older output.
+    pub fn scroll(&mut self, lines: i32) {
+        self.display.update(Control::Scroll(lines as isize));
+    }
+
+    pub fn clear(&mut self) {
+        self.display.update(Control::Clear);
+    }
+
+    pub fn set_palette(&mut self, palette: theme::Palette) {
+        self.display.palette = palette;
+    }
+
+    pub fn set_kitty_keyboard(&mut self, enabled: bool) {
+        self.display.set_kitty_keyboard(enabled);
+    }
+
+    pub fn synchronizing(&self) -> bool {
+        self.display.synchronizing()
+    }
+
     pub fn new(geometry: Geometry, options: SessionOptions) -> Self {
         let (input, replies) = mpsc::sync_channel(256);
         let w = geometry.window();
@@ -91,6 +137,22 @@ impl TerminalModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_controls_live_grid_and_reads_input_modes() {
+        let mut model = TerminalModel::new(Geometry::new(80, 4, 8., 16.), Default::default());
+        model.feed(b"\x1b[?1;1004;1002;1006;2004h");
+        let modes = model.input_modes();
+        assert!(modes.application_cursor && modes.focus && modes.bracketed_paste);
+        assert!(modes.mouse && modes.sgr_mouse && modes.drag && !modes.motion);
+        model.feed(&b"row\r\n".repeat(20));
+        model.scroll(3);
+        assert_eq!(model.snapshot_frame().scrollback, 3);
+        model.clear();
+        let frame = model.snapshot_frame();
+        assert_eq!(frame.scrollback, 0);
+        assert!(frame.lines.iter().all(Vec::is_empty));
+    }
 
     #[test]
     fn fragments_match_stream_and_preserve_geometry() {
