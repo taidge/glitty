@@ -440,11 +440,16 @@ impl Desktop {
         }
         Ok(self.clipboard.as_mut().unwrap())
     }
+    fn input_result(&mut self, result: std::result::Result<(), String>) {
+        if let Err(err) = result {
+            self.notify(format!("Input not sent · {err}"));
+        }
+    }
     fn paste(&mut self, s: String) {
         if needs_confirmation(&s) {
             self.pending = Some(Pending::Paste(self.tab().focused, s));
         } else {
-            self.current().paste(&s);
+            self.input_result(self.current().try_paste(&s));
         }
     }
     fn close_tab(&mut self, id: u64) -> bool {
@@ -496,7 +501,7 @@ impl Desktop {
                                 && !self.pane().read_only
                                 && !self.current().exited()
                             {
-                                self.current().paste(&text);
+                                self.input_result(self.current().try_paste(&text));
                             }
                         }
                         Pending::CloseTab(id, _) => return self.close_tab(id),
@@ -765,22 +770,26 @@ impl Desktop {
                         let tab = &mut self.tabs[self.active];
                         let pane = tab.panes.get_mut(&tab.focused).unwrap();
                         if key == "Enter" {
-                            pane.session.remember_command(&mut pane.history);
-                        } else if key == "ArrowRight"
-                            && self.ui.panes.with(|views| {
+                            let result = pane.session.try_submit_command(&mut pane.history);
+                            self.input_result(result);
+                            return false;
+                        } else if key == "ArrowRight" {
+                            let accepted = self.ui.panes.with(|views| {
                                 views
                                     .iter()
                                     .find(|view| view.focused && view.id == tab.focused)
                                     .and_then(|view| view.suggestion.as_ref())
-                                    .is_some_and(|shown| {
-                                        pane.session.accept_suggestion(&pane.history, shown)
+                                    .map_or(Ok(false), |shown| {
+                                        pane.session.try_accept_suggestion(&pane.history, shown)
                                     })
-                            })
-                        {
-                            return false;
+                            });
+                            if accepted != Ok(false) {
+                                self.input_result(accepted.map(|_| ()));
+                                return false;
+                            }
                         }
                     }
-                    self.current().key_event(&key, ctrl, alt, shift, event);
+                    self.input_result(self.current().try_key_event(&key, ctrl, alt, shift, event));
                 }
             }
             Action::Scroll(lines) => self.scroll(lines),
@@ -791,7 +800,7 @@ impl Desktop {
                 }
             }
             Action::Focus(state) => self.current().focus(state),
-            Action::Text(s) => self.current().input(s),
+            Action::Text(s) => self.input_result(self.current().try_input(s)),
             Action::Pointer {
                 pane,
                 col,

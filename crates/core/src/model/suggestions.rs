@@ -195,6 +195,16 @@ impl crate::Session {
         !self.exited() && history.remember_prompt(&self.terminal.shared.source.0.lock().unwrap())
     }
 
+    /// Capture the prompt before Enter, then record it only on queue admission.
+    pub fn try_submit_command(&self, history: &mut History) -> Result<(), String> {
+        let candidate = prompt(&self.terminal.shared.source.0.lock().unwrap());
+        self.try_key_event("Enter", false, false, false, 1)?;
+        if let Some(p) = candidate {
+            history.remember(&p.text);
+        }
+        Ok(())
+    }
+
     /// Paint a temporary hint in the same frame as the cursor, keeping it out
     /// of the terminal, clipboard, searches, and accessible screen snapshot.
     #[cfg(feature = "glory-view")]
@@ -214,21 +224,20 @@ impl crate::Session {
     /// Queue just the suffix, never Enter. On a stale, declined or repeated
     /// proposal leave the original key to its normal terminal handler.
     pub fn accept_suggestion(&self, history: &History, shown: &Suggestion) -> bool {
-        let Ok(mut display) = self.terminal.shared.source.0.lock() else {
-            return false;
-        };
+        self.try_accept_suggestion(history, shown).unwrap_or(false)
+    }
+    pub fn try_accept_suggestion(
+        &self,
+        history: &History,
+        shown: &Suggestion,
+    ) -> Result<bool, String> {
+        let mut display = self.terminal.shared.source.0.lock().unwrap();
         if history.suggest(&display).as_ref() != Some(shown) {
-            return false;
+            return Ok(false);
         }
-        if self
-            .terminal
-            .enqueue(shown.suffix.as_bytes().to_owned())
-            .is_err()
-        {
-            return false;
-        }
+        self.terminal.enqueue(shown.suffix.as_bytes().to_owned())?;
         display.completion_sent = Some(display.revision);
-        true
+        Ok(true)
     }
 }
 

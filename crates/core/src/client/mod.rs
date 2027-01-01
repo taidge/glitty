@@ -349,20 +349,19 @@ impl Session {
             search.poll(&mut self.terminal.shared.source.0.lock().unwrap());
         }
     }
-    fn write(&self, data: String) {
-        if !data.is_empty() && !self.exited {
-            let _ = self.terminal.enqueue(data.into_bytes());
+    /// Return queue pressure to interactive callers without blocking the UI.
+    pub fn try_input(&self, data: String) -> Result<(), String> {
+        let scrolled = self.model().grid().display_offset() > 0;
+        self.terminal.write(data.as_bytes())?;
+        let mut display = self.model();
+        display.navigated = None;
+        if display.selection.take().is_some() || scrolled {
+            self.invalidate();
         }
+        Ok(())
     }
     pub fn input(&self, data: String) {
-        {
-            let mut display = self.model();
-            display.navigated = None;
-            if display.selection.take().is_some() || display.grid().display_offset() > 0 {
-                self.invalidate();
-            }
-        }
-        let _ = self.terminal.write(data.as_bytes());
+        let _ = self.try_input(data);
     }
     fn mode(&self) -> TermMode {
         *self.model().mode()
@@ -370,26 +369,45 @@ impl Session {
     pub fn report_all_keys(&self) -> bool {
         self.mode().contains(TermMode::REPORT_ALL_KEYS_AS_ESC)
     }
-    pub fn key_event(&self, key: &str, ctrl: bool, alt: bool, shift: bool, event: u8) {
+    pub fn try_key_event(
+        &self,
+        key: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        event: u8,
+    ) -> Result<(), String> {
         if let Some(bytes) = input::key_event(key, ctrl, alt, shift, event, self.mode()) {
             if event == 3 {
-                self.write(bytes);
-            } else {
-                self.input(bytes);
+                return self.terminal.enqueue(bytes.into_bytes());
             }
+            return self.try_input(bytes);
         }
+        Ok(())
+    }
+    pub fn key_event(&self, key: &str, ctrl: bool, alt: bool, shift: bool, event: u8) {
+        let _ = self.try_key_event(key, ctrl, alt, shift, event);
+    }
+    pub fn try_key(&self, key: &str, ctrl: bool, alt: bool, shift: bool) -> Result<(), String> {
+        if let Some(bytes) = input::key(key, ctrl, alt, shift, self.mode()) {
+            return self.try_input(bytes);
+        }
+        Ok(())
     }
     pub fn key(&self, key: &str, ctrl: bool, alt: bool, shift: bool) {
-        if let Some(bytes) = input::key(key, ctrl, alt, shift, self.mode()) {
-            self.input(bytes);
-        }
+        let _ = self.try_key(key, ctrl, alt, shift);
+    }
+    pub fn try_paste(&self, text: &str) -> Result<(), String> {
+        self.try_input(input::paste(text, self.mode()))
     }
     pub fn paste(&self, text: &str) {
-        self.input(input::paste(text, self.mode()));
+        let _ = self.try_paste(text);
     }
     pub fn focus(&self, focused: bool) {
         if self.mode().contains(TermMode::FOCUS_IN_OUT) {
-            self.write(if focused { "\x1b[I" } else { "\x1b[O" }.into());
+            let _ = self
+                .terminal
+                .enqueue(if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec());
         }
     }
     pub fn jump(&self, bottom: bool) {
