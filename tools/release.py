@@ -14,9 +14,9 @@ def check():
                                    "--format-version=1", "--locked"])
     packages = {p["name"]: p for p in json.loads(raw)["packages"]}
     version = packages["glitty"]["version"]
-    dep = next(d for d in packages["glitty"]["dependencies"] if d["name"] == "glory-term")
-    if packages["glory-term"]["version"] != version or dep["req"] != f"={version}":
-        raise SystemExit("Align both crate versions and the glory-term dependency")
+    dep = next(d for d in packages["glitty"]["dependencies"] if d["name"] == "glitty-core")
+    if packages["glitty-core"]["version"] != version or dep["req"] != f"={version}":
+        raise SystemExit("Align both crate versions and the glitty-core dependency")
     tag = "v" + version
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise SystemExit("Only stable vMAJOR.MINOR.PATCH releases are supported")
@@ -38,7 +38,7 @@ def bundle(tag):
     binary = "glitty.exe" if os.name == "nt" else "glitty"
     files = {binary: Path("target/release") / binary}
     for pattern in ("LICENSE", "README*.md", "docs/*.md", "benchmarks/*.csv",
-                    "crates/glory-term/integrations/*.ps1", "crates/glitty/config.example.json"):
+                    "crates/core/integrations/*.ps1", "crates/glitty/config.example.json"):
         for path in Path(".").glob(pattern):
             files[path.as_posix()] = path
     out = Path("target/dist")

@@ -58,6 +58,12 @@ jobs:
           cargo +stable clippy --release --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable build --workspace --release --locked
       - run: cargo +stable test --workspace --release --locked
+      - name: Headless model and shared PTY contracts
+        if: runner.os != 'macOS'
+        run: |
+          cargo +stable test --locked --release -p glitty-core --no-default-features --lib
+          cargo +stable test --locked --release -p glitty-core --no-default-features --features pty-portable,pty-alacritty --test contract
+          cargo +stable run --locked --release -p glitty-core --example embeddable
       - name: GTK WebView and Apace with two PTYs
         if: runner.os == 'Linux'
         run: |

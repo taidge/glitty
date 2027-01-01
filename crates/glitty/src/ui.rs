@@ -1,7 +1,7 @@
 use crate::desktop::{Action, Message};
 use crate::layout::{Axis, Rect};
+use glitty_core::{Run, view::viewport_shared};
 use glory::{prelude::*, wry::shell::WindowApp};
-use glory_term::{Run, viewport};
 use tao::event_loop::EventLoopProxy;
 
 /// Glitty mark, rasterized at window-icon size.
@@ -167,7 +167,7 @@ pub fn mount(app: &WindowApp, proxy: EventLoopProxy<Message>) -> crate::Result<U
         view()
             .class(pane.map(PaneView::class))
             .style(pane.map(PaneView::style))
-            .fill(viewport(pane.map(|p| p.runs.as_ref().clone())))
+            .fill(viewport_shared(pane, |pane| &pane.runs))
     });
     let dividers = each(ui.dividers)
         .key(|d| d.0)

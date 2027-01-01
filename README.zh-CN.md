@@ -10,7 +10,7 @@ Glitty 是一款面向 Windows、Linux 和 macOS 的桌面终端，使用 Rust �
 
 ## 快速开始
 
-[下载发行版](https://github.com/taidge/glitty/releases/latest)，或准备好 Rust 1.99+ 和[系统依赖](docs/GUIDE.md#构建与验证)后运行以下命令。
+[下载发行版](https://github.com/taidge/glitty/releases/latest)，或准备好 Rust 1.100+ 和[系统依赖](docs/GUIDE.md#构建与验证)后运行以下命令。
 
 ```sh
 cargo install glitty --locked

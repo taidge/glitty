@@ -1,0 +1,538 @@
+//! Compatibility client for the shared grid and PTY runtime.
+pub(crate) mod images;
+pub(crate) mod input;
+mod live;
+#[path = "../view/screen.rs"]
+pub(crate) mod screen;
+mod search;
+mod shell;
+
+use crate::Display;
+use alacritty_terminal::{
+    event::WindowSize,
+    grid::Dimensions,
+    index::{Column, Point, Side},
+    selection::{Selection, SelectionType},
+    term::{self, TermMode},
+    vte::ansi::CursorShape,
+};
+#[cfg(feature = "glory-view")]
+pub use screen::viewport;
+pub use screen::{DARK, DUSK, FOREST, LIGHT, Palette, Run, visible_text};
+pub use search::{Search, SearchResult};
+/// Include with your Glory HTML/Wry host. Set --font, --line, --mono, and --mint.
+#[cfg(feature = "glory-view")]
+pub const VIEWPORT_CSS: &str = include_str!("../view/viewport.css");
+use std::sync::{
+    Arc, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
+use std::{io, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+impl Geometry {
+    pub fn new(cols: u16, rows: u16, width: f64, height: f64) -> Self {
+        Self {
+            cols: cols.clamp(2, 600),
+            rows: rows.clamp(1, 300),
+            width: if width.is_finite() {
+                width.clamp(1., 100.)
+            } else {
+                1.
+            },
+            height: if height.is_finite() {
+                height.clamp(1., 160.)
+            } else {
+                1.
+            },
+        }
+    }
+    pub fn size(self) -> (u16, u16) {
+        (self.cols, self.rows)
+    }
+    pub fn cell_size(self) -> (f64, f64) {
+        (self.width, self.height)
+    }
+    pub(crate) fn window(self) -> WindowSize {
+        WindowSize {
+            num_cols: self.cols,
+            num_lines: self.rows,
+            cell_width: self.width.round() as u16,
+            cell_height: self.height.round() as u16,
+        }
+    }
+}
+impl Dimensions for Geometry {
+    fn columns(&self) -> usize {
+        self.cols.into()
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows.into()
+    }
+    fn total_lines(&self) -> usize {
+        self.screen_lines()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Listener {
+    queued: Arc<AtomicBool>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Listener {
+    pub(crate) fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            queued: Default::default(),
+            wake: Arc::new(wake),
+        }
+    }
+
+    // Called by both the PTY and the incremental indexer. The runtime
+    // can hold its grid lock here, so only queue the owner's wakeup.
+    pub(crate) fn notify(&self) {
+        if !self.queued.swap(true, Ordering::AcqRel) {
+            (self.wake)();
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Command {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SessionOptions {
+    pub history: usize,
+    pub cursor: CursorShape,
+    pub image_preview: bool,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            history: 10000,
+            cursor: CursorShape::Block,
+            image_preview: false,
+        }
+    }
+}
+
+impl SessionOptions {
+    pub(crate) fn apply(&self, display: &mut Display) {
+        use crate::GridCursorShape as Shape;
+        if !display.kitty_keyboard {
+            display.palette = grid_palette(&DARK);
+            display.set_kitty_keyboard(true);
+        }
+        let mut interaction = display.interaction.clone();
+        interaction.cursor.shape = match self.cursor {
+            CursorShape::Block => Shape::Block,
+            CursorShape::Beam => Shape::Line,
+            CursorShape::Underline => Shape::Underline,
+            CursorShape::HollowBlock => Shape::Outline,
+            CursorShape::Hidden => Shape::Hidden,
+        };
+        display.set_interaction(interaction);
+        display.set_scrollback(self.history);
+        display.images_enabled = self.image_preview;
+        if !self.image_preview {
+            display.image = None;
+        }
+    }
+}
+
+// OSC replies and exported frames use the same palette as Glitty's runs.
+pub(crate) fn grid_palette(palette: &Palette) -> crate::theme::Palette {
+    let defaults = alacritty_terminal::term::color::Colors::default();
+    let rgb = |index| {
+        let color = palette.color(index, &defaults);
+        [color.r, color.g, color.b]
+    };
+    crate::theme::Palette {
+        ansi: std::array::from_fn(rgb),
+        foreground: rgb(256),
+        background: rgb(257),
+        cursor: rgb(258),
+        cursor_accent: rgb(257),
+        ..Default::default()
+    }
+}
+
+pub struct Session {
+    pub(crate) terminal: Arc<crate::Terminal>,
+    pub(crate) binding: crate::api::Binding,
+    live: Option<live::Live>,
+    listener: Listener,
+    geometry: Geometry,
+    palette: Palette,
+    frame: std::cell::RefCell<Option<Arc<Vec<Run>>>>,
+    title: String,
+    exited: bool,
+}
+
+impl Session {
+    pub fn spawn(
+        cmd: &Command,
+        geometry: Geometry,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn_with(cmd, geometry, SessionOptions::default(), wake)
+    }
+
+    pub fn spawn_with(
+        cmd: &Command,
+        geometry: Geometry,
+        options: SessionOptions,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Session::builder(cmd.program.clone())
+            .args(cmd.args.clone())
+            .cwd(cmd.cwd.clone())
+            .geometry(geometry)
+            .options(options)
+            .on_wake(wake)
+            .spawn()
+    }
+
+    pub(crate) fn attach(
+        terminal: Arc<crate::Terminal>,
+        geometry: Geometry,
+        _options: SessionOptions,
+        listener: Listener,
+    ) -> Self {
+        // The builder applies options before starting its reader. Repeating
+        // them here could race the first image, title or Kitty negotiation.
+        Self {
+            terminal,
+            binding: Default::default(),
+            live: None,
+            listener,
+            geometry,
+            palette: DARK,
+            frame: Default::default(),
+            title: String::new(),
+            exited: false,
+        }
+    }
+
+    fn model(&self) -> MutexGuard<'_, Display> {
+        self.terminal.shared.source.0.lock().unwrap()
+    }
+
+    pub fn configure(&mut self, options: SessionOptions) {
+        self.invalidate();
+        let mut display = self.terminal.shared.source.0.lock().unwrap();
+        options.apply(&mut display);
+        if let Some(search) = &mut self.live {
+            search.poll(&mut display);
+        }
+        self.terminal.shared.replace_frame(&display);
+    }
+
+    pub fn set_palette(&mut self, palette: &Palette) {
+        self.palette = *palette;
+        self.terminal.set_palette(grid_palette(palette));
+        self.invalidate();
+    }
+    pub fn has_image(&self) -> bool {
+        self.model().image.is_some()
+    }
+    pub fn preview(&self) -> Option<String> {
+        let data = self.model().image.clone()?;
+        images::preview(&data)
+    }
+    pub fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+    pub fn exited(&self) -> bool {
+        self.exited
+    }
+    pub fn offset(&self) -> usize {
+        self.model().grid().display_offset()
+    }
+    fn invalidate(&self) {
+        self.frame.borrow_mut().take();
+    }
+    /// Reuse the last UI frame until poll() observes output or the view changes.
+    pub fn frame(&self) -> Arc<Vec<Run>> {
+        self.frame
+            .borrow_mut()
+            .get_or_insert_with(|| Arc::new(self.snapshot()))
+            .clone()
+    }
+    pub fn snapshot(&self) -> Vec<Run> {
+        let display = self.model();
+        let mut hits = self.live.as_ref().map(|s| s.highlights(&display));
+        screen::runs(
+            &display.term,
+            self.geometry,
+            !self.exited,
+            &self.palette,
+            |p| hits.as_mut().is_some_and(|f| f(p)),
+        )
+    }
+
+    /// Acknowledge before reading. A concurrent publish either becomes part
+    /// of this snapshot or leaves another wakeup for the next poll.
+    pub fn poll(&mut self) -> bool {
+        let changed = self.listener.queued.swap(false, Ordering::AcqRel);
+        let pending = self
+            .binding
+            .geometry
+            .lock()
+            .unwrap()
+            .filter(|g| *g != self.geometry);
+        if !changed && pending.is_none() {
+            return false;
+        }
+        if let Some(size) = pending {
+            // Controller already resized the shared model and the PTY.
+            self.geometry = size;
+        }
+        self.invalidate();
+        self.terminal.acknowledge_frame();
+        self.exited = self.terminal.shared.exited.load(Ordering::Acquire);
+        self.title = self.terminal.dynamic_title().unwrap_or_default();
+        if let Some(search) = &mut self.live {
+            let mut display = self.terminal.shared.source.0.lock().unwrap();
+            let before = display.grid().display_offset();
+            search.poll(&mut display);
+            if before != display.grid().display_offset() {
+                self.terminal.shared.replace_frame(&display);
+            }
+        }
+        true
+    }
+
+    pub fn resize(&mut self, size: Geometry) {
+        let mut pending = self.binding.geometry.lock().unwrap();
+        if *pending == Some(size) && self.geometry == size {
+            return;
+        }
+        self.invalidate();
+        self.geometry = size;
+        *pending = Some(size);
+        self.terminal.resize_geometry(size);
+        drop(pending);
+        if let Some(search) = &mut self.live {
+            search.poll(&mut self.terminal.shared.source.0.lock().unwrap());
+        }
+    }
+    fn write(&self, data: String) {
+        if !data.is_empty() && !self.exited {
+            let _ = self.terminal.enqueue(data.into_bytes());
+        }
+    }
+    pub fn input(&self, data: String) {
+        {
+            let mut display = self.model();
+            display.navigated = None;
+            if display.selection.take().is_some() || display.grid().display_offset() > 0 {
+                self.invalidate();
+            }
+        }
+        let _ = self.terminal.write(data.as_bytes());
+    }
+    fn mode(&self) -> TermMode {
+        *self.model().mode()
+    }
+    pub fn report_all_keys(&self) -> bool {
+        self.mode().contains(TermMode::REPORT_ALL_KEYS_AS_ESC)
+    }
+    pub fn key_event(&self, key: &str, ctrl: bool, alt: bool, shift: bool, event: u8) {
+        if let Some(bytes) = input::key_event(key, ctrl, alt, shift, event, self.mode()) {
+            if event == 3 {
+                self.write(bytes);
+            } else {
+                self.input(bytes);
+            }
+        }
+    }
+    pub fn key(&self, key: &str, ctrl: bool, alt: bool, shift: bool) {
+        if let Some(bytes) = input::key(key, ctrl, alt, shift, self.mode()) {
+            self.input(bytes);
+        }
+    }
+    pub fn paste(&self, text: &str) {
+        self.input(input::paste(text, self.mode()));
+    }
+    pub fn focus(&self, focused: bool) {
+        if self.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.write(if focused { "\x1b[I" } else { "\x1b[O" }.into());
+        }
+    }
+    pub fn jump(&self, bottom: bool) {
+        self.invalidate();
+        let mut display = self.model();
+        display.navigated = None;
+        display.motion.cancel();
+        display.move_view(if bottom { isize::MIN } else { isize::MAX });
+        self.terminal.shared.replace_frame(&display);
+    }
+    pub fn scroll_history(&self, lines: i32) {
+        self.invalidate();
+        let mut display = self.model();
+        display.navigated = None;
+        display.motion.cancel();
+        if display.move_view(lines.clamp(-10000, 10000) as isize) {
+            self.terminal.shared.replace_frame(&display);
+        }
+    }
+    pub fn scroll(&self, lines: i32) {
+        let mode = self.mode();
+        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            for _ in 0..lines.unsigned_abs().min(50) {
+                self.key(
+                    if lines > 0 { "ArrowUp" } else { "ArrowDown" },
+                    false,
+                    false,
+                    false,
+                );
+            }
+        } else {
+            self.scroll_history(lines);
+        }
+    }
+    /// Consume a mouse event when the foreground TUI has requested tracking.
+    /// Button codes follow xterm: 0..2 for presses, plus 32 during drags.
+    pub fn report_mouse(
+        &self,
+        col: usize,
+        row: usize,
+        button: u8,
+        release: bool,
+        wheel: i32,
+    ) -> bool {
+        let state = self.terminal.mouse_state();
+        if self.exited || !state.reporting() || state.offset != 0 {
+            return false;
+        }
+        let x = col.min(state.cols - 1);
+        let y = row.min(state.rows - 1);
+        if wheel != 0 {
+            let _ = self.terminal.wheel(
+                state,
+                x,
+                y,
+                wheel.clamp(-12, 12) as isize,
+                Default::default(),
+            );
+        } else {
+            let _ = self
+                .terminal
+                .mouse(state, input::mouse_event(x, y, button, release));
+        }
+        true
+    }
+    pub fn select(&self, col: usize, row: usize, right: bool, clicks: u8) {
+        let mut term = self.model();
+        self.invalidate();
+        term.navigated = None;
+        let point = term::viewport_to_point(
+            term.grid().display_offset(),
+            Point::new(
+                row.min(term.screen_lines() - 1),
+                Column(col.min(term.columns() - 1)),
+            ),
+        );
+        let side = if right { Side::Right } else { Side::Left };
+        if clicks == 0 {
+            if let Some(sel) = &mut term.selection {
+                sel.update(point, side);
+            }
+        } else {
+            let kind = match clicks {
+                1 => SelectionType::Simple,
+                2 => SelectionType::Semantic,
+                _ => SelectionType::Lines,
+            };
+            term.selection = Some(Selection::new(kind, point, side));
+        }
+    }
+    pub fn selected(&self) -> Option<String> {
+        self.model().selection_to_string()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture(history: usize) -> Display {
+    let mut display = Display::new(3, 24, history, std::sync::mpsc::sync_channel(16).0);
+    SessionOptions {
+        history,
+        ..Default::default()
+    }
+    .apply(&mut display);
+    display
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn listener_coalesces_until_consumed_even_across_clones() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let sink = calls.clone();
+        let listener = Listener::new(move || {
+            sink.fetch_add(1, Ordering::Relaxed);
+        });
+        let clone = listener.clone();
+        listener.notify();
+        clone.notify();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(listener.queued.swap(false, Ordering::AcqRel));
+        clone.notify();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn geometry_preserves_subpixel_cells_and_bounds_the_reported_size() {
+        let geometry = Geometry::new(650, 399, 8.25, 18.7);
+        assert_eq!(geometry.size(), (600, 300));
+        assert_eq!(geometry.cell_size(), (8.25, 18.7));
+        let window = geometry.window();
+        assert_eq!((window.cell_width, window.cell_height), (8, 19));
+        let minimum = Geometry::new(0, 0, f64::NAN, -1.);
+        assert_eq!(minimum.size(), (2, 1));
+        assert_eq!(minimum.cell_size(), (1., 1.));
+    }
+
+    #[test]
+    fn runtime_options_keep_the_grid_and_theme_while_changing_retention() {
+        let mut d = fixture(100);
+        assert_eq!(SessionOptions::default().history, 10_000);
+        let light = grid_palette(&LIGHT);
+        d.palette = light;
+        d.process(b"first\r\nsecond\r\nthird\r\nlast");
+        assert_eq!(d.history_size(), 1);
+        SessionOptions {
+            history: 0,
+            cursor: CursorShape::Beam,
+            image_preview: true,
+        }
+        .apply(&mut d);
+        assert_eq!(d.history_size(), 0);
+        assert_eq!(d.term.cursor_style().shape, CursorShape::Beam);
+        assert!(d.images_enabled && d.kitty_keyboard);
+        assert_eq!(d.palette, light);
+        assert_eq!(
+            d.grid()[alacritty_terminal::index::Line(2)][Column(0)].c,
+            'l'
+        );
+    }
+}

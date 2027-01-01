@@ -13,9 +13,13 @@
 | [src/ui.rs](../crates/glitty/src/ui.rs) | 用 Glory 构造标签栏、状态栏和终端视图 |
 | [src/chrome.js](../crates/glitty/src/chrome.js) | 管理标签可见范围、临时菜单、键盘焦点、图标及 Windows 窗口控制 |
 | [src/input.js](../crates/glitty/src/input.js) | 在 WebView 中测量字体和容器，处理键盘、输入法与指针事件 |
-| [glory-term](../crates/glory-term/src/lib.rs) | 每个 Session 管理独立的 PTY、Term、事件通道与尺寸 |
-| [input.rs](../crates/glory-term/src/input.rs) | 按终端模式编码按键、鼠标和粘贴数据 |
-| [screen.rs](../crates/glory-term/src/screen.rs) | 读取可视网格、解析调色板、合并字符、构建 Glory 组件 |
+| [glitty-core](../crates/core/src/lib.rs) | 每个 Session 管理独立的 PTY、Term、事件通道与尺寸 |
+| [会话构建器](../crates/core/src/api.rs) | 创建会话、视口绑定、粘贴复核和进程结束状态 |
+| [无窗口模型](../crates/core/src/headless.rs) | 独立运行字节流、读取协议回复和不可变帧 |
+| [运行时](../crates/core/src/runtime/launch.rs) | 两种驱动的启动握手、帧发布、事件和关闭回执 |
+| [嵌入控件](../crates/core/src/view/terminal.rs) | 独立 Glory 窗格、测量、输入与光标定位 |
+| [input.rs](../crates/core/src/client/input.rs) | 按终端模式编码按键、鼠标和粘贴数据 |
+| [screen.rs](../crates/core/src/view/screen.rs) | 读取可视网格、解析调色板、合并字符、构建 Glory 组件 |
 
 ## 主窗口渲染
 
@@ -47,8 +51,8 @@ Wry 使用 WindowApp 和系统 WebView。Native 路径由 Apace 根据实际像�
 
 1. Native 直接处理 Tao 键盘和输入法提交事件。Wry 的 WebView 文本输入控件接收普通字符和输入法组合。预编辑留在本地，确认后发送文本。控制键、鼠标与调整大小使用结构化消息。
 2. 桌面宿主将键盘输入发送到活动标签的焦点窗格，滚轮定位到指针所在窗格。按键根据 Alacritty 当前的应用光标模式、鼠标模式和括号粘贴模式编码，交给 PTY 工作线程。
-3. 每个会话的 [I/O 线程](../crates/glory-term/src/pump.rs) 使用 Alacritty 的平台 PTY 和 ANSI Processor，处理非阻塞读写、退出排空、尺寸和同步刷新超时。[Shell 解码器](../crates/glory-term/src/shell.rs) 用第二个 VTE 解析器定位跨读取分片的 OSC 序列，在命令边界处同步读取实际网格光标。监听器只排队和唤醒 UI，避免在解析器持锁时再次锁定 Term。
-4. UI 调用所有有待处理事件的会话的 poll，响应颜色、光标与尺寸查询。后台标签继续运行。活动标签在上一批 Glory 更新确认后获取变化窗格的网格快照，静止窗格复用已缓存的 Arc。
+3. 每个会话的 [I/O 线程](../crates/core/src/runtime/pump.rs) 使用 Alacritty 的平台 PTY 和 ANSI Processor，处理非阻塞读写、退出排空、尺寸和同步刷新超时。[协议边界观察器](../crates/core/src/model/engine.rs) 用第二个 VTE 解析器定位跨读取分片的 OSC 序列，在命令边界处同步读取实际网格光标。监听器只排队和唤醒 UI，避免在解析器持锁时再次锁定 Term。
+4. 驱动在工作线程响应颜色、光标与尺寸查询。UI 调用待更新会话的 poll 确认唤醒。后台标签继续运行。活动标签在上一批 Glory 更新确认后获取变化窗格的网格快照，静止窗格复用已缓存的 Arc。
 5. Rust 把同一行、样式相同的连续 ASCII 字符合成一个 Run。按行号和起始列作为 Glory each 的键，使用 partial_eq 跳过不变内容。宽字符、组合字符和光标独立定位。忽略无背景和修饰的行尾空格。窗口缩放时重新测量 100 个等宽字符的总宽度，使用小数像素定位，行列数取整后同步到 Term 和 PTY。
 
 ## 窗格与生命周期
@@ -61,7 +65,7 @@ Windows 一体式标题栏使用 WebView2 的 `app-region` 指定原生拖动区
 
 首个 Shell 等待 WebView 测量完成后才创建，避免先创建错误尺寸的 ConPTY。在 Windows 上，启动后前 120 毫秒内的尺寸变化会合并，终端模型先更新，再由一次唤醒将最新尺寸传给仍然运行的 PTY。仅在收到 Alacritty 的最终 Exit 后将会话标为退出，避免错过最后一批输出。
 
-[检索模块](../crates/glory-term/src/search.rs) 复用 Alacritty 的网格搜索器。普通文本先转义为字面量，方向和选区端点决定下一次搜索的起点。命中后更新选区并滚动到匹配位置，支持实际回滚区、软换行和双宽字符。正则长度上限为 4096 字节。桌面使用[后台索引](../crates/glory-term/src/live.rs)，同步 find 仍可单独调用。每次检索占用一个可取消线程，按 64 行分段，在软换行处延伸到逻辑行末，分段之间释放模型锁。极长的单条软换行仍可能延长单次持锁。位置用绝对行和列记录，历史满时通过比较最近历史行的存储位置计算滚动量，不解引用旧地址。新增输出只重新检索可变尾部。尺寸变化和历史清空会重建索引，取消时丢弃旧通道。结果上限为一百万条。
+[检索模块](../crates/core/src/client/search.rs) 复用 Alacritty 的网格搜索器。普通文本先转义为字面量，方向和选区端点决定下一次搜索的起点。命中后更新选区并滚动到匹配位置，支持实际回滚区、软换行和双宽字符。正则长度上限为 4096 字节。桌面使用[后台索引](../crates/core/src/client/live.rs)，同步 find 仍可单独调用。每次检索占用一个可取消线程，按 64 行分段，在软换行处延伸到逻辑行末，分段之间释放模型锁。极长的单条软换行仍可能延长单次持锁。位置用绝对行和列记录，以屏幕代次和修订号过滤过期结果，列宽超过 512 时仍按行列对排序。新增输出只重新检索可变尾部。尺寸变化和历史清空会重建索引，取消时丢弃旧通道。结果上限为一百万条。
 
 命令面板和输入法编辑器由 WebView 宿主创建，终端视图和分隔线由 Glory 管理。配置只允许改写内置命令的绑定。面板和键盘分发同一批已知动作，仍经过只读、粘贴和关闭保护。
 
@@ -71,7 +75,7 @@ Windows 一体式标题栏使用 WebView2 的 `app-region` 指定原生拖动区
 
 ## 复用组件
 
-在另一个 Glory 应用中以路径依赖引入 `crates/glory-term`。由宿主创建 `Cage<Vec<Run>>` 并挂载 `viewport(runs)`。用 `Session::spawn` 创建会话，唤醒回调只通知 UI 线程。UI 调用 `poll()` 后把 `snapshot()` 写入 Cage，处理键鼠事件后也应刷新选区。调整大小时调用 `resize(Geometry::new(cols, rows, cell_width, cell_height))`。
+在另一个 Glory 应用中以路径依赖引入 `crates/core`。由宿主创建 `Cage<Vec<Run>>` 并挂载 `viewport(runs)`。用 `Session::spawn` 创建会话，唤醒回调只通知 UI 线程。UI 调用 `poll()` 后把 `snapshot()` 写入 Cage，处理键鼠事件后也应刷新选区。调整大小时调用 `resize(Geometry::new(cols, rows, cell_width, cell_height))`。
 
 使用 HTML 或 Wry 宿主时引入 `VIEWPORT_CSS`，定义 `--font`、`--line`、`--mono` 和 `--mint`，并为视口分配明确尺寸。输入桥接和剪贴板由宿主负责。字符定位由 Glory 的 Style 完成，实际排版和合成由系统 WebView 完成。
 
@@ -83,9 +87,9 @@ Windows 一体式标题栏使用 WebView2 的 `app-region` 指定原生拖动区
 
 ## 回归测试
 
-- [输入测试](../crates/glory-term/src/input.rs) 覆盖控制键、光标模式、粘贴边界及鼠标编码。
-- [渲染测试](../crates/glory-term/src/screen.rs) 覆盖行内覆盖、颜色、备用屏幕、宽字符和组合字符。
-- [Windows PTY 测试](../crates/glory-term/tests/pty.rs) 通过真实进程验证输入回显、尺寸变化、选区、回滚、退出和并发会话隔离。
+- [输入测试](../crates/core/src/client/input.rs) 覆盖控制键、光标模式、粘贴边界及鼠标编码。
+- [渲染测试](../crates/core/src/view/screen.rs) 覆盖行内覆盖、颜色、备用屏幕、宽字符和组合字符。
+- [Windows PTY 测试](../crates/core/tests/pty.rs) 通过真实进程验证输入回显、尺寸变化、选区、回滚、退出和并发会话隔离。
 - [WebView2 测试](../crates/glitty/src/render_test.js) 在隐藏宿主中检查两个 PowerShell 窗格的进程输出、分隔线调整、搜索计数与高亮、中文宽度、光标定位和行列测量。还会操作更多菜单、重命名输入框和标签列表，检查键盘导航与焦点恢复。脚本只在测试构建中注入。
 
 Windows 可在 PowerShell 中设置 `$env:GLITTY_UI_SNAPSHOT = '1'` 、`'light'`、`'dusk'`、`'forest'`、`'alpha'`、`'settings'`、`'colors'` 或 `'renderer'`，再执行 `cargo test -p glitty webview_renders`。此模式使用示例输出展示终端或设置窗口，截图写入 `target/glitty-preview.png`。执行 `Remove-Item Env:GLITTY_UI_SNAPSHOT` 后恢复正常断言。
@@ -98,6 +102,6 @@ Windows 上设置 `GLITTY_NATIVE_SNAPSHOT=1` 后执行 `cargo test -p glitty nat
 
 - [原生测试入口](../crates/glitty/src/native.rs) 使用无测试框架的主线程创建 GTK 或 AppKit 事件循环，图形测试通过环境变量开启。普通 cargo test 可不依赖显示服务器运行 Unix PTY 用例。
 - 键盘模式栈交给 Alacritty，Rust 按窗格当前模式编码。宿主只在应用要求全部按键时接管普通字符，组合输入保留浏览器处理。按键释放与最初的窗格绑定，避免切换焦点后发给另一个会话。
-- [图片解析](../crates/glory-term/src/images.rs) 仅处理启用了预览的单段内联 PNG，忽略传输中的文件名。用户主动打开预览时在模型锁外解码和重编码，浏览器只接收静态像素生成的 data URI。大小约束作用于候选与解码过程，底层 VTE 在分派前仍会缓冲 OSC。未实现将图片锚定到滚动网格所需的删除、重排和备用屏幕处理。
+- [图片解析](../crates/core/src/client/images.rs) 仅处理启用了预览的单段内联 PNG，忽略传输中的文件名。用户主动打开预览时在模型锁外解码和重编码，浏览器只接收静态像素生成的 data URI。大小约束作用于候选与解码过程，底层 VTE 在分派前仍会缓冲 OSC。未实现将图片锚定到滚动网格所需的删除、重排和备用屏幕处理。
 - [布局文件](../crates/glitty/src/workspace.rs) 使用版本化 JSON。限制 64 KiB、32 个窗格、16 层嵌套，校验比例、唯一 ID 和引用，临时文件同步后重命名。恢复前检查可用空间，所有 PTY 创建成功后再整体替换空工作区。持久化正在运行的会话还需要独立的 PTY 宿主与重连协议，本轮未引入常驻服务。
 - 读屏快照复用渲染片段，以宽字符实际占用的列数补齐空白，文本通过只读 textarea 的 value 属性传递。命令面板维护活动选项，搜索数量和状态栏支持辅助技术读取。

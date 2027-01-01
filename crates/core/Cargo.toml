@@ -1,0 +1,47 @@
+[package]
+name = "glitty-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["terminal", "pty", "glory"]
+categories = ["command-line-interface", "gui"]
+description = "Terminal sessions and Glory screen component for Glitty"
+
+[features]
+default = ["glory-view", "pty-alacritty"]
+glory-view = ["dep:glory", "dep:unicode-width"]
+pty-alacritty = ["dep:polling"]
+pty-portable = ["dep:portable-pty", "dep:tempfile"]
+
+[dependencies]
+alacritty_terminal.workspace = true
+base64.workspace = true
+glory = { workspace = true, optional = true }
+png.workspace = true
+polling = { workspace = true, optional = true }
+portable-pty = { workspace = true, optional = true }
+regex.workspace = true
+regex-syntax.workspace = true
+serde_json.workspace = true
+tempfile = { workspace = true, optional = true }
+unicode-segmentation.workspace = true
+unicode-width = { workspace = true, optional = true }
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[example]]
+name = "embeddable"
+required-features = ["glory-view", "pty-alacritty"]
+
+[[test]]
+name = "pty"
+required-features = ["pty-alacritty"]
+
+[[test]]
+name = "unix"
+required-features = ["pty-alacritty"]

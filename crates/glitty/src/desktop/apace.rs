@@ -107,7 +107,7 @@ impl Native {
             view()
                 .class(p.map(ui::PaneView::class))
                 .style(p.map(ui::PaneView::style))
-                .fill(glory_term::viewport(p.map(|p| p.runs.as_ref().clone())))
+                .fill(glitty_core::view::viewport_shared(p, |pane| &pane.runs))
         });
         app.mount(
             view().class("desktop").fill((
@@ -187,7 +187,7 @@ impl Native {
         .hidden{{display:none}}
         .probe{{position:absolute;left:0;top:-100px;width:max-content;font:var(--font)/var(--line) var(--mono);white-space:pre}}
         {}"#,
-            glory_term::VIEWPORT_CSS
+            glitty_core::VIEWPORT_CSS
         )
     }
 

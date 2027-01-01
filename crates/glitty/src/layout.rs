@@ -1,6 +1,6 @@
 //! Tab-local split tree. PTYs are stored separately so moving a leaf never
 //! clones a process or resets its scrollback.
-use glory_term::Geometry;
+use glitty_core::Geometry;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]

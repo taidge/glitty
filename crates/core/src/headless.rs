@@ -1,0 +1,155 @@
+//! Deterministic terminal parser without a child, driver, UI or host callbacks.
+use super::*;
+
+pub struct TerminalModel {
+    display: Display,
+    replies: Receiver<input::Input>,
+}
+
+impl TerminalModel {
+    pub fn new(geometry: Geometry, options: SessionOptions) -> Self {
+        let (input, replies) = mpsc::sync_channel(256);
+        let w = geometry.window();
+        let mut display = Display::new(w.num_lines, w.num_cols, options.history, input);
+        display.cell_size = (w.cell_width, w.cell_height);
+        options.apply(&mut display);
+        Self { display, replies }
+    }
+
+    /// Only sanitized display history is imported. Terminal requests and
+    /// side effects in saved transcripts are discarded before live parsing.
+    pub fn with_replay(geometry: Geometry, options: SessionOptions, history: &str) -> Self {
+        let mut model = Self::new(geometry, options);
+        model.display.restore_replay(history);
+        model
+    }
+
+    /// Matching is opt-in and applies only to future live input.
+    pub fn set_auto_replies(&mut self, rules: auto_replies::Rules) {
+        self.display.automatic.replace(rules);
+    }
+    pub fn enable_notifications(&mut self, enabled: bool) {
+        self.display.notifications.configure(enabled);
+    }
+    pub fn take_notifications(&mut self) -> Result<Vec<String>, String> {
+        self.display.notifications.drain()
+    }
+    /// Return responses in stream order, independently of frame consumption.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for chunk in bytes.chunks(512) {
+            self.display.process(chunk);
+            self.drain(&mut out);
+            self.display.answer_auto_replies(chunk);
+            self.drain(&mut out);
+        }
+        out
+    }
+    fn drain(&self, out: &mut Vec<u8>) {
+        for message in self.replies.try_iter().filter_map(input::Input::into_bytes) {
+            out.extend(message);
+        }
+    }
+    pub fn resize(&mut self, geometry: Geometry) {
+        let w = geometry.window();
+        self.display.cell_size = (w.cell_width, w.cell_height);
+        self.display
+            .update(Control::Resize(size(w.num_lines, w.num_cols)));
+    }
+    pub fn flush_expired_sync(&mut self) -> Vec<u8> {
+        self.display.flush_expired_sync();
+        let mut out = Vec::new();
+        self.drain(&mut out);
+        out
+    }
+    pub fn finish(&mut self) -> Vec<u8> {
+        self.display.flush_sync();
+        let mut out = Vec::new();
+        self.drain(&mut out);
+        out
+    }
+    pub fn snapshot_frame(&self) -> Frame {
+        self.display.frame()
+    }
+    pub fn capture(&self) -> Buffer {
+        self.display.capture()
+    }
+    pub fn title(&self) -> Option<&str> {
+        self.display.title.as_deref()
+    }
+    pub fn directory(&self) -> &Directory {
+        self.display.directory()
+    }
+    pub fn take_bell(&self) -> Option<Instant> {
+        self.display.take_bell()
+    }
+    pub fn command_status(&self) -> Option<i32> {
+        self.display.last_command_status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragments_match_stream_and_preserve_geometry() {
+        let input = "a界e\u{301}\x1b]2;title\x07\x1b[6n\x1b[14t\x1b]133;D;12\x07";
+        for cols in [500, 512, 513, 600] {
+            let g = Geometry::new(cols, 4, 9., 18.);
+            let mut single = TerminalModel::new(g, Default::default());
+            let mut split = TerminalModel::new(g, Default::default());
+            let reply = single.feed(input.as_bytes());
+            let fragmented: Vec<u8> = input
+                .as_bytes()
+                .chunks(1)
+                .flat_map(|b| split.feed(b))
+                .collect();
+            assert_eq!(reply, fragmented);
+            assert_eq!(
+                reply,
+                format!("\x1b[1;5R\x1b[4;72;{}t", 9 * cols).as_bytes()
+            );
+            let frame = single.snapshot_frame();
+            assert_eq!(frame.lines, split.snapshot_frame().lines);
+            assert_eq!(frame.cursor, Some((0, 4)));
+            assert_eq!(split.title(), Some("title"));
+            assert_eq!(split.command_status(), Some(12));
+            split.resize(Geometry::new(80, 5, 8., 16.));
+            assert_eq!(split.feed(b"\x1b[14t"), b"\x1b[4;80;640t");
+        }
+    }
+
+    #[test]
+    fn live_replies_and_notifications_require_opt_in() {
+        let mut model = TerminalModel::new(Geometry::new(80, 6, 8., 16.), Default::default());
+        let notice = b"\x1b]99;i=test;hello\x07";
+        assert!(model.feed(b"question?").is_empty());
+        model.feed(notice);
+        assert!(model.take_notifications().unwrap().is_empty());
+        model.set_auto_replies(auto_replies::Rules::new([("question?", "yes\r")]).unwrap());
+        model.enable_notifications(true);
+        assert!(model.feed(b"ques").is_empty());
+        assert_eq!(model.feed(b"tion?"), b"yes\r");
+        model.feed(notice);
+        assert_eq!(model.take_notifications().unwrap().len(), 1);
+        model.set_auto_replies(Default::default());
+        assert!(model.feed(b"question?").is_empty());
+    }
+
+    #[test]
+    fn replay_has_no_live_effects() {
+        let mut model = TerminalModel::with_replay(
+            Geometry::new(80, 6, 8., 16.),
+            Default::default(),
+            "old text\x07\x1b[6n\x1b]2;bad\x07\x1b]133;D;7\x07\x1b]7;file:///C:/malicious\x07\x1b[?1049h",
+        );
+        assert!(model.finish().is_empty());
+        assert_eq!(model.directory(), &Directory::Launch);
+        assert_eq!(model.command_status(), None);
+        assert_eq!(model.title(), None);
+        assert!(model.take_bell().is_none());
+        assert!(!model.snapshot_frame().alternate);
+        assert_eq!(model.feed(b"\x1b[5n"), b"\x1b[0n");
+    }
+}

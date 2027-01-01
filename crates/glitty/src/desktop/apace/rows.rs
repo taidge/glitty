@@ -6,8 +6,8 @@ use anyrender::{
     Glyph, Paint, PaintScene, Scene,
     recording::{GlyphRunCommand, RenderCommand as Cmd},
 };
+use glitty_core::Run;
 use glory::{Cage, apace::FrameInfo};
-use glory_term::Run;
 use kurbo::{Affine, Rect};
 use peniko::Color;
 use skrifa::{FontRef, MetadataProvider};

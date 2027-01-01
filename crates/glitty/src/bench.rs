@@ -70,7 +70,7 @@ $e=[char]27
 Write-Host "PowerShell"
 Write-Host ""
 Write-Host "PS $pwd> $e[93mcargo$e[0m build --release"
-Write-Host "   $e[92mCompiling$e[0m glory-term v0.1.0 ($pwd\crates\glory-term)"
+Write-Host "   $e[92mCompiling$e[0m glitty-core v0.1.0 ($pwd\crates\core)"
 Write-Host "   $e[92mCompiling$e[0m glitty v0.1.0 ($pwd\crates\glitty)"
 Write-Host "    $e[92mFinished$e[0m release profile [optimized]"
 Write-Host ""

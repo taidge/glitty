@@ -10,7 +10,7 @@ Glitty is a desktop terminal for Windows, Linux and macOS. It combines [Glory](h
 
 ## Get started
 
-[Download a release](https://github.com/taidge/glitty/releases/latest) or install with Rust 1.99+ and the [platform dependencies](docs/GUIDE.md#构建与验证).
+[Download a release](https://github.com/taidge/glitty/releases/latest) or install with Rust 1.100+ and the [platform dependencies](docs/GUIDE.md#构建与验证).
 
 ```sh
 cargo install glitty --locked

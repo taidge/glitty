@@ -24,7 +24,7 @@ fn main() -> Result {
     {
         let native = std::env::var_os("GLITTY_TEST_APACE").is_some();
         desktop::run_with(
-            glory_term::Command {
+            glitty_core::Command {
                 program: "/bin/sh".into(),
                 args: vec![
                     "-c".into(),

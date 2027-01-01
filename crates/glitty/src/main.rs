@@ -9,7 +9,7 @@ mod settings;
 mod ui;
 mod workspace;
 
-use glory_term::Command;
+use glitty_core::Command;
 use std::{env, error::Error, path::Path};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;

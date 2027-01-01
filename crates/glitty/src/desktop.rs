@@ -5,8 +5,8 @@ use crate::{
     settings::{Appearance, Backend, Settings},
     ui::{self, Tab, Ui},
 };
+use glitty_core::{Command, Geometry, Search, Session};
 use glory::wry::shell::WindowApp;
-use glory_term::{Command, Geometry, Search, Session};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -185,7 +185,7 @@ struct Desktop {
     new_window: bool,
     id: tao::window::WindowId,
     appearance: Appearance,
-    palette: glory_term::Palette,
+    palette: glitty_core::Palette,
     font_changed: bool,
     startup_warning: Option<String>,
     restore: bool,
@@ -573,7 +573,7 @@ impl Desktop {
             },
             _ if self.tabs.is_empty() => (),
             Action::ReadScreen => {
-                self.inspection = Some((false, glory_term::visible_text(&self.current().frame())));
+                self.inspection = Some((false, glitty_core::visible_text(&self.current().frame())));
             }
             Action::Preview => {
                 if let Some(png) = self.current().preview() {
@@ -1110,6 +1110,13 @@ pub fn run(cmd: Command, restore: bool) -> Result<()> {
 }
 
 pub(crate) fn run_with(cmd: Command, restore: bool, forced: Option<Backend>) -> Result<()> {
+    // The Windows test harness can run the Wry and Native window probes on
+    // different threads. Keep their Tao lifetimes disjoint, through teardown.
+    // Production windows share the application's single event loop.
+    #[cfg(all(test, windows))]
+    static WINDOW_PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(all(test, windows))]
+    let _probe = WINDOW_PROBE.lock().unwrap_or_else(|err| err.into_inner());
     let mut event_builder = EventLoopBuilder::<Message>::with_user_event();
     #[cfg(all(test, windows))]
     tao::platform::windows::EventLoopBuilderExtWindows::with_any_thread(&mut event_builder, true);
@@ -1195,7 +1202,7 @@ pub(crate) fn run_with(cmd: Command, restore: bool, forced: Option<Backend>) -> 
         <style>{}</style><style id="glory-author">{}{}</style></head>
         <body><div id="glory-root"></div></body></html>"#,
             glory::html::BASE_CSS,
-            glory_term::VIEWPORT_CSS,
+            glitty_core::VIEWPORT_CSS,
             include_str!("style.css")
         );
         let url = if cfg!(windows) {

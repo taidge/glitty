@@ -34,11 +34,11 @@ Linux 和 macOS 默认使用 `$SHELL`，未设置则使用 `/bin/sh`。配置文
 支持 [OSC 7 工作目录](https://ghostty.org/docs/vt/osc/7) 和 [OSC 133 命令标记](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)。若 Shell 已发送这些序列，无需额外配置。Windows PowerShell 可在项目目录启动 Glitty 并为每个新会话加载可选脚本。
 
 ```powershell
-$hook = (Resolve-Path .\crates\glory-term\integrations\glitty.ps1).Path
+$hook = (Resolve-Path .\crates\core\integrations\glitty.ps1).Path
 .\target\release\glitty.exe powershell.exe -NoLogo -NoExit -File $hook
 ```
 
-也可在现有 PowerShell 会话中运行 `. .\crates\glory-term\integrations\glitty.ps1`。脚本包装当前提示符，报告本地目录、提示符边界与上次命令状态，不修改用户配置文件。它不接管 PSReadLine，缺少输出起点标记时跳转只选择输入所在的逻辑行，PowerShell 非原生错误的数字状态为近似值。自定义提示符若已有同类集成，请避免重复加载。
+也可在现有 PowerShell 会话中运行 `. .\crates\core\integrations\glitty.ps1`。脚本包装当前提示符，报告本地目录、提示符边界与上次命令状态，不修改用户配置文件。它不接管 PSReadLine，缺少输出起点标记时跳转只选择输入所在的逻辑行，PowerShell 非原生错误的数字状态为近似值。自定义提示符若已有同类集成，请避免重复加载。
 
 Glitty 不从终端文字推断目录。远端主机、UNC、非法路径和失效目录不会作为新会话的工作目录。目录由当前进程报告，建议只在可信会话中使用。重排网格或切换备用屏幕会清空旧命令定位标记，已有回滚文本仍可用搜索定位。
 
@@ -152,7 +152,7 @@ Copy-Item .\crates\glitty\config.example.json $env:GLITTY_CONFIG
 
 ## 构建与验证
 
-使用 Rust 1.99 或更高版本。Windows 构建需要 MSVC 工具链和 Windows SDK，运行需要支持 ConPTY 的 Windows 及 WebView2 Runtime。依赖来自 crates.io 和工作区，CSS、输入脚本均编入可执行文件。
+使用 Rust 1.100 或更高版本。Windows 构建需要 MSVC 工具链和 Windows SDK，运行需要支持 ConPTY 的 Windows 及 WebView2 Runtime。依赖来自 crates.io 和工作区，CSS、输入脚本均编入可执行文件。
 
 ```powershell
 cargo run --locked
@@ -179,6 +179,6 @@ Node.js 仅用于事件转换测试。渲染器对比、缩放与四窗格刷新
 
 ## 工程结构与范围
 
-根目录是虚拟 Cargo workspace，所有 crate 位于 `crates/` 下。[桌面程序](../crates/glitty) 管理窗口、布局、输入和配置，[glory-term](../crates/glory-term) 提供可复用的终端会话、搜索与 Glory 视口。参见 [设计说明](DESIGN.md) 和 [功能对照与后续计划](ROADMAP.md)。
+根目录是虚拟 Cargo workspace，所有 crate 位于 `crates/` 下。[桌面程序](../crates/glitty) 管理窗口、布局、输入和配置，[glitty-core](../crates/core) 提供可复用的终端会话、搜索与 Glory 视口。参见 [设计说明](DESIGN.md) 和 [功能对照与后续计划](ROADMAP.md)。
 
 已在 Windows 和 Debian 上运行原生 WebView 与真实 PTY 测试。macOS、真实读屏软件、不同中文输入法和复杂 Emoji 序列仍需实机验证。

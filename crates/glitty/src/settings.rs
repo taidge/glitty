@@ -1,7 +1,7 @@
 //! Only the per-user file (or explicit environment override) is consulted.
 //! Never load a project-local configuration just because the shell starts there.
 use crate::Result;
-use glory_term::{CursorShape, SessionOptions};
+use glitty_core::{CursorShape, SessionOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{env, fs, io, path::PathBuf};
@@ -34,12 +34,12 @@ impl Appearance {
             other => other,
         }
     }
-    pub fn palette(self) -> &'static glory_term::Palette {
+    pub fn palette(self) -> &'static glitty_core::Palette {
         match self {
-            Self::Light => &glory_term::LIGHT,
-            Self::Dark | Self::System => &glory_term::DARK,
-            Self::Dusk => &glory_term::DUSK,
-            Self::Forest => &glory_term::FOREST,
+            Self::Light => &glitty_core::LIGHT,
+            Self::Dark | Self::System => &glitty_core::DARK,
+            Self::Dusk => &glitty_core::DUSK,
+            Self::Forest => &glitty_core::FOREST,
         }
     }
     pub fn name(self) -> &'static str {
