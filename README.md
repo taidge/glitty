@@ -19,4 +19,6 @@ glitty
 
 Press **Ctrl+Shift+P** to open the command palette.
 
+At a supported shell prompt, type two characters to see a suggestion from recent commands or common command names. Press **Right** to insert the hint and **Enter** to run the command. Each pane keeps up to 128 commands in memory. Secret detection is approximate. Start a private command with a space or set `"command_suggestions": false` to disable suggestions and clear this history.
+
 [User guide](docs/GUIDE.md) · [Architecture](docs/DESIGN.md) · [Benchmarks](docs/PERFORMANCE.md) · [Roadmap](docs/ROADMAP.md) · [Apache-2.0](LICENSE)

@@ -19,6 +19,20 @@ pub struct InputModes {
 }
 
 impl TerminalModel {
+    /// Record only the visible editable command. Call on an explicit Enter,
+    /// before forwarding it, never for arbitrary text, paste or PTY output.
+    pub fn remember_command(&self, history: &mut suggestions::History) -> bool {
+        history.remember_prompt(&self.display)
+    }
+
+    /// An optional suffix for the live cursor. Recheck under the same lock
+    /// immediately before accepting the displayed suffix, without a newline.
+    pub fn command_suggestion(&self, history: &suggestions::History) -> Option<String> {
+        history
+            .suggest(&self.display)
+            .map(|suggestion| suggestion.suffix)
+    }
+
     pub fn input_modes(&self) -> InputModes {
         let m = self.display.term.mode();
         InputModes {

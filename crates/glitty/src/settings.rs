@@ -116,6 +116,7 @@ pub struct Settings {
     scrollback: usize,
     cursor: Cursor,
     pub image_preview: bool,
+    pub command_suggestions: bool,
     pub native_titlebar: bool,
     pub theme: Appearance,
     pub background_opacity: f64,
@@ -135,6 +136,7 @@ impl Default for Settings {
             scrollback: 10000,
             cursor: Cursor::Block,
             image_preview: false,
+            command_suggestions: true,
             native_titlebar: false,
             theme: Appearance::Dark,
             background_opacity: 1.0,
@@ -283,6 +285,12 @@ mod tests {
     fn example_and_defaults_are_valid() {
         let base = Settings::parse("{}").unwrap();
         assert_eq!(base.session().history, 10000);
+        assert!(base.command_suggestions);
+        assert!(
+            !Settings::parse(r#"{"command_suggestions":false}"#)
+                .unwrap()
+                .command_suggestions
+        );
         let example = Settings::parse(include_str!("../config.example.json")).unwrap();
         assert_eq!(example.session().cursor, CursorShape::Beam);
         assert_eq!(example.session().history, 20000);

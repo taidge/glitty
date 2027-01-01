@@ -19,4 +19,6 @@ glitty
 
 按 **Ctrl+Shift+P** 打开命令面板。
 
+在支持的 shell 提示符后输入至少两个字符，Glitty 会根据最近的命令和常用命令名提供建议。按 **→** 补全，按 **Enter** 执行。每个窗格仅在内存中保留最近 128 条命令。敏感信息过滤可能有遗漏，私密命令请以空格开头，或设置 `"command_suggestions": false` 关闭建议并清空该历史。
+
 [使用指南](docs/GUIDE.md) · [架构设计](docs/DESIGN.md) · [性能测试](docs/PERFORMANCE.md) · [路线图](docs/ROADMAP.md) · [Apache-2.0](LICENSE)
