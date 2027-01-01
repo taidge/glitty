@@ -26,43 +26,43 @@ fn js_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
-fn before_lf(line: &str) -> &str {
-    line.strip_suffix('\r').unwrap_or(line)
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let line = rest.take()?;
+        if let Some(index) = line.find(['\r', '\n']) {
+            let (head, tail) = line.split_at(index);
+            rest = Some(tail.strip_prefix("\r\n").unwrap_or(&tail[1..]));
+            Some(head)
+        } else {
+            Some(line)
+        }
+    })
 }
 
-/// Match terminalClipboard's LF and CRLF splitting. A final empty line
+/// Count CR, LF and CRLF as Enter. A final empty line
 /// counts, but Auto removes a single trailing line of whitespace outside
 /// bracketed paste so that copying a command need not immediately run it.
 pub fn check_paste(text: &str, bracketed: bool, warning: Warning) -> PasteCheck {
     if warning == Warning::Never || (warning == Warning::Auto && bracketed) {
         return PasteCheck::Paste(text.to_owned());
     }
-    let Some((first, rest)) = text.split_once('\n') else {
+    let mut parts = lines(text);
+    let first = parts.next().unwrap();
+    let Some(second) = parts.next() else {
         return PasteCheck::Paste(text.to_owned());
     };
-    let count = 2 + rest.matches('\n').count();
-    if warning == Warning::Auto && count == 2 && rest.chars().all(js_whitespace) {
-        return PasteCheck::Paste(before_lf(first).to_owned());
+    let count = 2 + parts.count();
+    if warning == Warning::Auto && count == 2 && second.chars().all(js_whitespace) {
+        return PasteCheck::Paste(first.to_owned());
     }
-
-    // Avoid allocating a line table for the entire clipboard.
-    let preview = text
-        .split('\n')
-        .take(PREVIEW_LINES)
-        .enumerate()
-        .map(|(i, line)| if i + 1 < count { before_lf(line) } else { line }.to_owned())
-        .collect();
+    let preview = lines(text).take(PREVIEW_LINES).map(str::to_owned).collect();
     PasteCheck::Ask { count, preview }
 }
 
-/// Remove LF with its optional preceding CR. Do not add separator spaces.
+/// Remove all Enter delimiters without inserting separator spaces.
 pub fn one_line(text: &str) -> String {
-    let mut joined = String::with_capacity(text.len());
-    for chunk in text.split_inclusive('\n') {
-        let line = chunk.strip_suffix('\n').map_or(chunk, before_lf);
-        joined.push_str(line);
-    }
-    joined
+    text.replace(['\r', '\n'], "")
 }
 
 // Render controls as visible single glyphs. In particular, pasted line
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(Warning::default(), Warning::Auto);
         for warning in [Warning::Auto, Warning::Always, Warning::Never] {
             for bracketed in [false, true] {
-                for input in ["", "echo hello", "a\rb"] {
+                for input in ["", "echo hello"] {
                     assert_eq!(check_paste(input, bracketed, warning), paste(input));
                 }
             }
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn automatic_trailing_line_uses_ecmascript_whitespace() {
-        for trailing in ["", "  \t", "\u{feff}", "\u{a0}\u{2028}", "\r"] {
+        for trailing in ["", "  \t", "\u{feff}", "\u{a0}\u{2028}"] {
             let input = format!("echo hi\r\n{trailing}");
             assert_eq!(check_paste(&input, false, Warning::Auto), paste("echo hi"));
             assert_eq!(check_paste(&input, true, Warning::Auto), paste(&input));
@@ -168,10 +168,19 @@ mod tests {
     }
 
     #[test]
-    fn crlf_handling_preserves_unpaired_cr_and_limits_retained_lines() {
+    fn crlf_and_bare_cr_count_as_enter() {
+        assert_eq!(
+            check_paste("first\rsecond", false, Warning::Auto),
+            ask(2, &["first", "second"])
+        );
+        assert_eq!(
+            check_paste("first\r", true, Warning::Always),
+            ask(2, &["first", ""])
+        );
+        assert_eq!(check_paste("first\r", false, Warning::Auto), paste("first"));
         assert_eq!(
             check_paste("a\r\r\nb\r", false, Warning::Auto),
-            ask(2, &["a\r", "b\r"])
+            ask(4, &["a", "", "b"])
         );
         assert_eq!(
             check_paste("1\r\n2\n3\r\n4\n5", false, Warning::Auto),
@@ -181,8 +190,8 @@ mod tests {
             check_paste(&"\n".repeat(50_000), false, Warning::Always),
             ask(50_001, &["", "", ""])
         );
-        assert_eq!(one_line("a\r\nb\nc\rd\r\n"), "abc\rd");
-        assert_eq!(one_line("\r\r\n好\n🙂\r"), "\r好🙂\r");
+        assert_eq!(one_line("a\r\nb\nc\rd\r\n"), "abcd");
+        assert_eq!(one_line("\r\r\n好\n🙂\r"), "好🙂");
     }
 
     #[test]

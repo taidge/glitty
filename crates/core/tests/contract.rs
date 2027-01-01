@@ -87,6 +87,15 @@ fn lifecycle_and_view_transfer() {
                 started = true;
             }
             if !sent && text(&s).contains("READY-ok") {
+                for raw in ["first\rsecond", "first\r", "first\r\nsecond"] {
+                    let reviewed = before.prepare_paste(raw, paste::Warning::Always).unwrap();
+                    assert!(matches!(
+                        reviewed.decision(),
+                        paste::PasteCheck::Ask { count: 2, .. }
+                    ));
+                    let literal = before.prepare_paste(raw, paste::Warning::Never).unwrap();
+                    assert_eq!(literal.decision(), &paste::PasteCheck::Paste(raw.into()));
+                }
                 let ticket = before
                     .prepare_paste("bad\ninput", paste::Warning::Always)
                     .unwrap();
