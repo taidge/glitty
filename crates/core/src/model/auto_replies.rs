@@ -91,14 +91,19 @@ impl State {
         self.rules = rules;
     }
 
-    /// Match actual process output before terminal interpretation. In
-    /// particular, ANSI escapes are part of the stream, not removed.
-    pub(crate) fn feed(&mut self, bytes: &[u8], now: Instant) -> Vec<u8> {
-        if bytes.is_empty() || self.rules.is_empty() {
-            return Vec::new();
-        }
-        let mut hits = [false; MAX_RULES];
-        self.decoder.feed(bytes, |text| {
+    #[cfg(test)]
+    fn feed(&mut self, bytes: &[u8], now: Instant) -> Vec<u8> {
+        self.matches(bytes, now)
+            .into_iter()
+            .flat_map(|(_, reply)| reply)
+            .collect()
+    }
+
+    /// At most one hit per rule per cooldown. Split the parser only at hits,
+    /// preserving configured order for triggers ending at the same byte.
+    pub(crate) fn matches(&mut self, bytes: &[u8], now: Instant) -> Vec<(usize, Vec<u8>)> {
+        let mut hits = Vec::new();
+        self.decoder.feed(bytes, |text, end| {
             for (i, (word, _)) in self.rules.iter().enumerate() {
                 let p = &mut self.progress[i];
                 if p.last
@@ -106,21 +111,25 @@ impl State {
                 {
                     continue;
                 }
-                if p.advance(word, text) {
-                    hits[i] = true;
+                if let Some(remaining) = p.advance(word, text) {
+                    hits.push((end - remaining, i));
                     p.last = Some(now);
                 }
             }
         });
-        // Buffer only the replies, never a copy of the output. The order
-        // is independent of which match occurred first or spanned packets.
-        let mut result = Vec::new();
-        for (i, (_, reply)) in self.rules.iter().enumerate() {
-            if hits[i] {
-                result.extend_from_slice(reply.as_bytes());
+        hits.sort_unstable();
+        let mut replies: Vec<(usize, Vec<u8>)> = Vec::new();
+        for (end, i) in hits {
+            let reply = self.rules.0[i].1.as_bytes();
+            if let Some((last, bytes)) = replies.last_mut()
+                && *last == end
+            {
+                bytes.extend_from_slice(reply);
+            } else {
+                replies.push((end, reply.to_vec()));
             }
         }
-        result
+        replies
     }
 }
 
@@ -132,7 +141,7 @@ struct Progress {
 }
 
 impl Progress {
-    fn advance(&mut self, word: &str, mut text: &str) -> bool {
+    fn advance(&mut self, word: &str, mut text: &str) -> Option<usize> {
         let first = word.chars().next().expect("nonempty trigger");
         while !text.is_empty() {
             if self.next == 0 {
@@ -147,7 +156,7 @@ impl Progress {
                 self.next += ch.len_utf8();
                 if self.next == word.len() {
                     self.next = 0;
-                    return true;
+                    return Some(text.len());
                 }
             } else {
                 // Match RSCode's reset: consume the mismatching character
@@ -155,7 +164,7 @@ impl Progress {
                 self.next = 0;
             }
         }
-        false
+        None
     }
 }
 
@@ -168,7 +177,8 @@ struct Decoder {
 }
 
 impl Decoder {
-    fn feed(&mut self, mut data: &[u8], mut emit: impl FnMut(&str)) {
+    fn feed(&mut self, mut data: &[u8], mut emit: impl FnMut(&str, usize)) {
+        let len = data.len();
         while self.len != 0 {
             let Some((&byte, rest)) = data.split_first() else {
                 return;
@@ -176,7 +186,7 @@ impl Decoder {
             self.prefix[self.len] = byte;
             match std::str::from_utf8(&self.prefix[..=self.len]) {
                 Ok(text) => {
-                    emit(text);
+                    emit(text, len - rest.len());
                     self.len = 0;
                 }
                 Err(e) if e.error_len().is_none() => self.len += 1,
@@ -184,16 +194,18 @@ impl Decoder {
                     // The new byte did not extend the saved valid prefix;
                     // reconsider it as part of the ordinary input below.
                     self.len = 0;
-                    emit("\u{fffd}");
+                    emit("\u{fffd}", len - data.len());
                     break;
                 }
             }
             data = rest;
         }
+        let mut offset = len - data.len();
         let mut chunks = data.utf8_chunks().peekable();
         while let Some(chunk) = chunks.next() {
             if !chunk.valid().is_empty() {
-                emit(chunk.valid());
+                offset += chunk.valid().len();
+                emit(chunk.valid(), offset);
             }
             let invalid = chunk.invalid();
             if !invalid.is_empty() {
@@ -203,7 +215,8 @@ impl Decoder {
                     self.prefix[..invalid.len()].copy_from_slice(invalid);
                     self.len = invalid.len();
                 } else {
-                    emit("\u{fffd}");
+                    offset += invalid.len();
+                    emit("\u{fffd}", offset);
                 }
             }
         }
@@ -302,7 +315,7 @@ mod tests {
                 let mut decoder = Decoder::default();
                 let mut result = String::new();
                 for chunk in [&bytes[..a], &bytes[a..b], &bytes[b..]] {
-                    decoder.feed(chunk, |part| result.push_str(part));
+                    decoder.feed(chunk, |part, _| result.push_str(part));
                     assert!(decoder.len <= 3);
                 }
                 assert_eq!(result, String::from_utf8_lossy(bytes), "{a} {b}");
@@ -322,14 +335,14 @@ mod tests {
     }
 
     #[test]
-    fn deliver_in_rule_order_once_per_batch_with_independent_cooldowns() {
+    fn deliver_in_stream_order_with_independent_cooldowns() {
         let now = Instant::now();
         let mut replies = state(json!({"aa": "1", "bb": "2", "cc": "3"}));
-        assert_eq!(replies.feed(b"bb\xff aa bb", now), b"12");
+        assert_eq!(replies.feed(b"bb\xff aa bb", now), b"21");
         let later = now + Duration::from_millis(999);
         assert_eq!(replies.feed(b"aabbcca", later), b"3");
         assert!(replies.feed(b"acc", now + THROTTLE).is_empty());
-        assert_eq!(replies.feed(b"ccbbaa", now + THROTTLE), b"12");
+        assert_eq!(replies.feed(b"ccbbaa", now + THROTTLE), b"21");
         assert_eq!(replies.feed(b"cc", later + THROTTLE), b"3");
     }
 

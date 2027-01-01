@@ -586,9 +586,12 @@ impl Shared {
         if self.exited.load(Ordering::Acquire) {
             return false;
         }
-        state.process(bytes);
-        let stopped =
-            live && !self.closing.load(Ordering::Acquire) && !state.answer_auto_replies(bytes);
+        let stopped = if live && !self.closing.load(Ordering::Acquire) {
+            !state.process_live(bytes)
+        } else {
+            state.process(bytes);
+            false
+        };
         let wake = !state.dirty;
         state.dirty = true;
         drop(state);

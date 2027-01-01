@@ -41,13 +41,25 @@ impl LiveReplies {
         self.state.replace(rules);
     }
 
+    pub(crate) fn matches(&mut self, output: &[u8]) -> Vec<(usize, Vec<u8>)> {
+        if self.permit.is_none() {
+            return Vec::new();
+        }
+        self.state.matches(output, Instant::now())
+    }
+    #[cfg(test)]
+    fn answer(&mut self, output: &[u8], writer: &SyncSender<Input>) -> bool {
+        self.matches(output)
+            .into_iter()
+            .all(|(_, bytes)| self.send(bytes, writer))
+    }
     /// Return false only on failure to enqueue. A delayed retry might be
     /// consumed at a different prompt, so stop instead of replaying it.
-    pub(super) fn answer(&mut self, output: &[u8], writer: &SyncSender<Input>) -> bool {
+    pub(super) fn send(&mut self, bytes: Vec<u8>, writer: &SyncSender<Input>) -> bool {
         let Some(permit) = &self.permit else {
             return true;
         };
-        let bytes = self.state.feed(output, Instant::now());
+
         if bytes.is_empty()
             || writer
                 .try_send(Input::Automatic(bytes, Arc::downgrade(permit)))

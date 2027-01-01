@@ -98,9 +98,7 @@ impl TerminalModel {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         for chunk in bytes.chunks(512) {
-            self.display.process(chunk);
-            self.drain(&mut out);
-            self.display.answer_auto_replies(chunk);
+            self.display.process_live(chunk);
             self.drain(&mut out);
         }
         out
@@ -193,6 +191,26 @@ mod tests {
             assert_eq!(split.command_status(), Some(12));
             split.resize(Geometry::new(80, 5, 8., 16.));
             assert_eq!(split.feed(b"\x1b[14t"), b"\x1b[4;80;640t");
+        }
+    }
+
+    #[test]
+    fn reply_order_survives_every_split() {
+        let input = b"Ready\x1b[6nSecondFirst\x1b[5n";
+        for cut in 0..=input.len() {
+            let mut model = TerminalModel::new(Geometry::new(80, 6, 8., 16.), Default::default());
+            model.set_auto_replies(
+                auto_replies::Rules::new([
+                    ("First", "1"),
+                    ("Second", "2"),
+                    ("Ready", "OK"),
+                    ("dy", "!"),
+                ])
+                .unwrap(),
+            );
+            let mut result = model.feed(&input[..cut]);
+            result.extend(model.feed(&input[cut..]));
+            assert_eq!(result, b"OK!\x1b[1;6R21\x1b[0n", "split {cut}");
         }
     }
 

@@ -524,8 +524,20 @@ impl Display {
         }
     }
 
-    pub(super) fn answer_auto_replies(&mut self, bytes: &[u8]) -> bool {
-        self.automatic.answer(bytes, &self.input)
+    pub(super) fn process_live(&mut self, bytes: &[u8]) -> bool {
+        let mut start = 0;
+        for (end, reply) in self.automatic.matches(bytes) {
+            self.process(&bytes[start..end]);
+            start = end;
+            if !self.automatic.send(reply, &self.input) {
+                self.process(&bytes[start..]);
+                return false;
+            }
+        }
+        if start < bytes.len() {
+            self.process(&bytes[start..]);
+        }
+        true
     }
 
     pub(crate) fn process(&mut self, bytes: &[u8]) {
