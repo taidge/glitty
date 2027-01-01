@@ -57,8 +57,17 @@ impl Stream {
     }
 
     pub(super) fn filter<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
-        if self.matched == 0 && !bytes.contains(&0x1b) {
-            return Cow::Borrowed(bytes);
+        // ANSI redraws have many ESC bytes but no OSC introducer. If there
+        // is no ']', only a final ESC can start a prefix in the next read.
+        // A pending string terminator must still consume its next byte.
+        if self.matched == 0 && !self.pending_st {
+            if !bytes.contains(&0x1b) {
+                return Cow::Borrowed(bytes);
+            }
+            if !bytes.contains(&b']') {
+                self.matched = usize::from(bytes.last() == Some(&0x1b));
+                return Cow::Borrowed(bytes);
+            }
         }
         let mut out = None;
         let mut start = 0;
