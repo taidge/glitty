@@ -142,3 +142,28 @@ fn hint_is_paint_only_and_accepts_once_without_enter() {
     assert!(!s.accept_suggestion(&history, &shown));
     h.expect(&[b"t"]);
 }
+
+#[test]
+fn full_queue_reports_rejections_without_recording_or_reordering() {
+    use crate::{Session, client::Listener, mouse_tests::Harness};
+    let mut h = Harness::new(1);
+    h.feed(b"$ echo demo");
+    let terminal = std::mem::replace(&mut h.term, Harness::new(1).term);
+    let session = Session::attach(
+        terminal.into(),
+        Geometry::new(80, 6, 8., 16.),
+        SessionOptions::default(),
+        Listener::new(|| {}),
+    );
+    let mut history = History::default();
+    session.try_input("first".into()).unwrap();
+    assert!(session.try_input("text".into()).is_err());
+    assert!(session.try_key("Enter", false, false, false).is_err());
+    assert!(session.try_paste("text").is_err());
+    assert!(session.try_submit_command(&mut history).is_err());
+    assert!(history.recent.is_empty());
+    h.expect(&[b"first"]);
+    session.try_submit_command(&mut history).unwrap();
+    h.expect(&[b"\r"]);
+    assert_eq!(history.suffix("echo "), Some("demo"));
+}
