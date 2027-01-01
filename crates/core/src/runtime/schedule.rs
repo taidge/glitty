@@ -72,12 +72,16 @@ impl Schedule {
             }
             self.dirty |= display.flush_expired_sync();
             self.sync = display.synchronizing();
+            // A consumed snapshot means the host can keep up. If a repaint
+            // is still outstanding (slow or hidden view), coalesce the next
+            // burst. Idle sessions still have no periodic paint deadline.
+            let interval = paint_interval(self.dirty, shared.pending.load(Ordering::Acquire));
             if advanced || self.dirty {
                 shared.publish(&display);
                 display.dirty = false;
                 self.dirty = false;
             }
-            self.paint_at = Instant::now() + PAINT_INTERVAL;
+            self.paint_at = Instant::now() + interval;
         }
         [
             self.animate_at,
@@ -88,5 +92,24 @@ impl Schedule {
         .flatten()
         .min()
         .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+}
+
+fn paint_interval(dirty: bool, pending: bool) -> Duration {
+    if dirty && !pending {
+        Duration::from_millis(4)
+    } else {
+        PAINT_INTERVAL
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adapt_only_to_consumed_dirty_frames() {
+        assert_eq!(paint_interval(true, false), Duration::from_millis(4));
+        assert_eq!(paint_interval(true, true), Duration::from_millis(16));
+        assert_eq!(paint_interval(false, false), Duration::from_millis(16));
     }
 }
