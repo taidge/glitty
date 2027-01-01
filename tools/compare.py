@@ -48,11 +48,13 @@ def snapshot(root):
             sum(m.rss for m in with_web), total]
 
 
-def run(path, mode, lifecycle=False, windows=1, isolate=False, han=False):
+def run(path, mode, lifecycle=False, windows=1, isolate=False, han=False, hints=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GLITTY_")}
     env.update(GLITTY_COMPARE=mode, GLITTY_BENCH_PROFILE=str(TARGET / "compare-profile"))
     if mode == "gpu" and os.getenv("GLITTY_CHECK_GPU_SCROLL"):
         env["GLITTY_CHECK_GPU_SCROLL"] = "1"
+    if hints:
+        env["GLITTY_HINTS"] = hints
     if han:
         env["GLITTY_HAN"] = "1"
     if windows > 1:
@@ -85,6 +87,8 @@ def run(path, mode, lifecycle=False, windows=1, isolate=False, han=False):
     text = log.read_text(encoding="utf-8")
     data = json.loads(next(line.split("GLITTY_RESULT ", 1)[1] for line in text.splitlines()
                            if "GLITTY_RESULT " in line))
+    if hints and bool(data["hint_frames"]) != (hints == "on"):
+        raise RuntimeError("Unexpected suggestion visibility")
     if han and not data.get("han_seen"):
         raise RuntimeError("Missing Chinese PTY output")
     if lifecycle and "GLITTY_GPU_RELEASED" not in text:
@@ -110,7 +114,7 @@ def run(path, mode, lifecycle=False, windows=1, isolate=False, han=False):
         data["atlas"] = dict(zip(("hits", "misses", "clears", "fallbacks", "evictions"), map(int, counts)))
         data["layouts"] = next(int(line.split()[1]) for line in text.splitlines() if line.startswith("GLITTY_LAYOUTS "))
         data["paints"] = next(int(line.split()[1]) for line in text.splitlines() if line.startswith("GLITTY_PAINTS "))
-    data.update(han=han, mode=mode, start_us=start, samples=samples)
+    data.update(hints=hints, han=han, mode=mode, start_us=start, samples=samples)
     return data
 
 
@@ -147,7 +151,8 @@ def metrics(data):
            "web_children": max(s[1] for s in busy)}
     for rate in (60, 120, 121):
         rows = [f for f in frames if f[0] == rate]
-        if not rows or rows[-1][1] != 239:
+        last = 59 if rate == 121 and data.get("hints") else 239
+        if not rows or rows[-1][1] != last:
             raise ValueError(f"Missing last marker at {rate} Hz")
         cost = [f[4]/1000 for f in rows]
         delay = [(f[3]-f[2])/1000 for f in rows]
@@ -158,7 +163,7 @@ def metrics(data):
     out.update(partial=data.get("partial", 0), scrolls=data.get("scrolls", 0))
     if "atlas" in data:
         out.update(data["atlas"], paints=data["paints"], layouts=data["layouts"], grid_frames=data["grid_frames"])
-    # 121 identifies the 120 Hz in-place workload, not a third frequency.
+    # 121 labels the final phase (in-place updates or the 20 Hz prompt replay).
     return {k.replace("121", "local"): round(v, 3) for k, v in out.items()}
 
 
@@ -174,7 +179,13 @@ def main():
     ap.add_argument("--windows", type=int, choices=range(1, 7), default=1)
     ap.add_argument("--isolate", action="store_true", help="Disable multi-window GPU sharing in this test")
     ap.add_argument("--han", action="store_true", help="Replay 32 Han characters per write")
+    ap.add_argument("--hints", choices=["on", "off"], help="Replace local updates with a prompt replay")
     args = ap.parse_args()
+    if args.hints:
+        if args.windows != 1 or args.lifecycle or args.han:
+            ap.error("--hints requires the single-window standard replay")
+        if args.out == TARGET / "renderer-results.json":
+            args.out = TARGET / f"hints-{args.hints}.json"
     if args.han:
         if args.windows != 1 or args.lifecycle:
             ap.error("--han requires the single-window throughput replay")
@@ -199,8 +210,10 @@ def main():
     results = []
     for i in range(args.rounds+1):
         for mode in args.modes[i % len(args.modes):]+args.modes[:i % len(args.modes)]:
-            trial = run(exe, mode, args.lifecycle, args.windows, args.isolate, args.han)
+            trial = run(exe, mode, args.lifecycle, args.windows, args.isolate, args.han, args.hints)
             trial.update(round=i,metrics=metrics(trial))
+            if args.hints:
+                trial["metrics"]["hint_frames"] = trial["hint_frames"]
             results.append(trial)
             print(i,mode,trial["adapter"],trial["grid"],trial["metrics"],flush=True)
             args.out.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")

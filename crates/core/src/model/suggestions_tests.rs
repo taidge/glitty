@@ -128,7 +128,7 @@ fn hint_is_paint_only_and_accepts_once_without_enter() {
     let mut h = Harness::new(3);
     h.feed(b"$ gi");
     let terminal = std::mem::replace(&mut h.term, Harness::new(1).term);
-    let s = Session::attach(
+    let mut s = Session::attach(
         Arc::new(terminal),
         Geometry::new(80, 6, 8., 16.),
         SessionOptions::default(),
@@ -136,6 +136,20 @@ fn hint_is_paint_only_and_accepts_once_without_enter() {
     );
     let history = History::default();
     let (runs, shown) = s.suggested_frame(&history).unwrap();
+    assert_eq!(
+        runs.iter()
+            .filter(|r| r.grid_hint_caret().is_some())
+            .count(),
+        1
+    );
+    assert!(
+        runs.iter()
+            .all(|r| r.grid_colors().is_some() || r.grid_hint_caret().is_some())
+    );
+    assert!(Arc::ptr_eq(&runs, &s.suggested_frame(&history).unwrap().0));
+    s.set_palette(&crate::LIGHT);
+    let (light, _) = s.suggested_frame(&history).unwrap();
+    assert!(!Arc::ptr_eq(&runs, &light));
     assert!(crate::visible_text(&runs).contains("$ git"));
     assert!(!crate::visible_text(&s.frame()).contains("$ git"));
     assert!(s.accept_suggestion(&history, &shown));

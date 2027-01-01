@@ -169,7 +169,11 @@ pub(crate) fn grid_palette(palette: &Palette) -> crate::theme::Palette {
     }
 }
 
+#[cfg(feature = "glory-view")]
+type CachedHint = (crate::suggestions::Suggestion, Arc<Vec<Run>>);
 pub struct Session {
+    #[cfg(feature = "glory-view")]
+    hint_frame: std::cell::RefCell<Option<CachedHint>>,
     pub(crate) terminal: Arc<crate::Terminal>,
     pub(crate) binding: crate::api::Binding,
     live: Option<live::Live>,
@@ -221,6 +225,8 @@ impl Session {
             geometry,
             palette: DARK,
             frame: Default::default(),
+            #[cfg(feature = "glory-view")]
+            hint_frame: Default::default(),
             title: String::new(),
             exited: false,
         }
@@ -266,6 +272,8 @@ impl Session {
     }
     fn invalidate(&self) {
         self.frame.borrow_mut().take();
+        #[cfg(feature = "glory-view")]
+        self.hint_frame.borrow_mut().take();
     }
     /// Reuse the last UI frame until poll() observes output or the view changes.
     pub fn frame(&self) -> Arc<Vec<Run>> {
@@ -279,15 +287,22 @@ impl Session {
         &self,
         display: &Display,
         hint: &crate::suggestions::Suggestion,
-    ) -> Option<Vec<Run>> {
+    ) -> Option<Arc<Vec<Run>>> {
         if self.live.is_some() {
             return None;
+        }
+        if let Some((shown, runs)) = self.hint_frame.borrow().as_ref()
+            && shown == hint
+        {
+            return Some(runs.clone());
         }
         let mut runs = screen::runs(&display.term, self.geometry, true, &self.palette, |_| false);
         let cursor = runs
             .iter_mut()
             .find(|r| r.is_cursor() && (r.row, r.col) == (hint.row, hint.col))?;
         cursor.show_hint(&hint.suffix, &self.palette)?;
+        let runs = Arc::new(runs);
+        self.hint_frame.replace(Some((hint.clone(), runs.clone())));
         Some(runs)
     }
 
