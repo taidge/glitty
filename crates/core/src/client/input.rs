@@ -1,6 +1,6 @@
 use alacritty_terminal::term::TermMode;
 
-pub(super) fn paste(text: &str, mode: TermMode) -> String {
+pub(crate) fn paste(text: &str, mode: TermMode) -> String {
     let text = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")

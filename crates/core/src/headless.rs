@@ -1,5 +1,6 @@
 //! Deterministic terminal parser without a child, driver, UI or host callbacks.
 use super::*;
+use alacritty_terminal::grid::Dimensions;
 
 pub struct TerminalModel {
     display: Display,
@@ -44,6 +45,130 @@ impl TerminalModel {
             drag: m.contains(TermMode::MOUSE_DRAG),
             motion: m.contains(TermMode::MOUSE_MOTION),
         }
+    }
+
+    /// Encode a logical key press (1), repeat (2) or release (3) according
+    /// to the active Kitty keyboard stack and application cursor mode.
+    pub fn encode_key(
+        &self,
+        key: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        event: u8,
+    ) -> Option<String> {
+        client::input::key_event(key, ctrl, alt, shift, event, *self.display.term.mode())
+    }
+
+    /// Emit focus transitions only when DECSET 1004 is currently active.
+    pub fn encode_focus(&self, focused: bool) -> Option<&'static [u8]> {
+        self.display
+            .term
+            .mode()
+            .contains(TermMode::FOCUS_IN_OUT)
+            .then_some(if focused { b"\x1b[I" } else { b"\x1b[O" })
+    }
+
+    /// Check multiline clipboard input against live bracketed-paste state.
+    pub fn check_paste(&self, text: &str, warning: paste::Warning) -> paste::PasteCheck {
+        let bracketed = self.display.term.mode().contains(TermMode::BRACKETED_PASTE);
+        paste::check_paste(text, bracketed, warning)
+    }
+
+    /// Format approved clipboard text for the active paste mode, stripping
+    /// embedded escapes so a bracketed paste cannot terminate early.
+    pub fn encode_paste(&self, text: &str) -> String {
+        client::input::paste(text, *self.display.term.mode())
+    }
+
+    /// Encode a pointer event at zero-based `(column, row)` in the live
+    /// viewport. Returns `None` while scrolled back or outside mouse mode.
+    pub fn encode_mouse(&self, event: mouse::Event) -> Option<Vec<u8>> {
+        self.display.mouse_state().report(event)
+    }
+
+    /// Encode wheel motion when mouse reporting or alternate scroll owns it.
+    pub fn encode_wheel(
+        &self,
+        column: usize,
+        row: usize,
+        lines: isize,
+        modifiers: mouse::Modifiers,
+    ) -> Option<Vec<u8>> {
+        self.display
+            .mouse_state()
+            .wheel(column, row, lines, modifiers)
+    }
+
+    pub fn view(&self) -> links::View {
+        let grid = self.display.term.grid();
+        let base = self.display.base();
+        links::View {
+            top: base + grid.history_size().saturating_sub(grid.display_offset()),
+            base,
+            revision: self.display.revision,
+            cols: grid.columns(),
+            rows: grid.screen_lines(),
+            alternate: self.display.term.mode().contains(TermMode::ALT_SCREEN),
+        }
+    }
+
+    /// Jump to an absolute buffer row only if `revision` still matches.
+    pub fn reveal(&mut self, top: usize, revision: u64) {
+        self.display.update(Control::Reveal(top, revision));
+    }
+
+    /// Extract a completed command and bounded output tail without cloning
+    /// scrollback. Returns `None` on the alternate screen or for running rows.
+    pub fn command_context(&self, row: usize) -> Option<command_context::CommandContext> {
+        if self.display.term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let mark = self
+            .display
+            .marks
+            .at_or_before(row)
+            .filter(|mark| mark.row == row)?;
+        command_context::CommandContext::read(self.display.term.grid(), self.display.base(), mark)
+    }
+
+    /// Extract the most recent completed command block on the primary screen.
+    pub fn latest_command_context(&self) -> Option<command_context::CommandContext> {
+        if self.display.term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let grid = self.display.term.grid();
+        let base = self.display.base();
+        let bottom = base + grid.total_lines().saturating_sub(1);
+        self.display
+            .marks
+            .visible(base, bottom)
+            .iter()
+            .rev()
+            .find_map(|mark| command_context::CommandContext::read(grid, base, mark))
+    }
+
+    /// Resolve a URL or `file:line:col` link at an absolute `(row, column)`
+    /// inside the current viewport without cloning the retained scrollback.
+    pub fn link_at(&self, point: Point) -> Option<links::Link> {
+        buffer::link_line(
+            self.display.term.grid(),
+            *self.display.term.mode(),
+            self.display.base(),
+            self.display.revision,
+            self.view(),
+            point,
+        )?
+        .resolve()
+    }
+
+    /// Project sticky prompt and command header lines for the scrolled view.
+    pub fn sticky_scroll(
+        &self,
+        max_lines: usize,
+        ignored: &[String],
+    ) -> Option<sticky_scroll::StickyScroll> {
+        sticky_scroll::project(&self.display, self.view(), max_lines, ignored)
     }
 
     /// Positive values move towards older output.
@@ -249,5 +374,120 @@ mod tests {
         assert!(model.take_bell().is_none());
         assert!(!model.snapshot_frame().alternate);
         assert_eq!(model.feed(b"\x1b[5n"), b"\x1b[0n");
+    }
+
+    #[test]
+    fn encodes_keys_focus_paste_and_mouse_against_live_protocols() {
+        let mut model = TerminalModel::new(Geometry::new(80, 6, 8., 16.), Default::default());
+        assert_eq!(
+            model.encode_key("Tab", false, false, true, 1).as_deref(),
+            Some("\x1b[Z")
+        );
+        assert_eq!(
+            model
+                .encode_key("ArrowUp", false, false, false, 1)
+                .as_deref(),
+            Some("\x1b[A")
+        );
+        assert_eq!(model.encode_focus(true), None);
+        assert!(matches!(
+            model.check_paste("one\ntwo", paste::Warning::Auto),
+            paste::PasteCheck::Ask { count: 2, .. }
+        ));
+        assert_eq!(model.encode_paste("one\r\ntwo"), "one\rtwo");
+
+        model.feed(b"\x1b[?1;1000;1004;1006;2004h\x1b[>3u");
+        assert_eq!(
+            model
+                .encode_key("ArrowUp", false, false, false, 1)
+                .as_deref(),
+            Some("\x1b[A")
+        );
+        assert_eq!(
+            model.encode_key("c", true, false, false, 1).as_deref(),
+            Some("\x1b[99;5u")
+        );
+        assert_eq!(
+            model.encode_key("c", true, false, false, 3).as_deref(),
+            Some("\x1b[99;5:3u")
+        );
+        assert_eq!(model.encode_focus(true), Some(b"\x1b[I".as_slice()));
+        assert_eq!(model.encode_focus(false), Some(b"\x1b[O".as_slice()));
+        assert_eq!(
+            model.check_paste("one\ntwo", paste::Warning::Auto),
+            paste::PasteCheck::Paste("one\ntwo".into())
+        );
+        assert_eq!(
+            model.encode_paste("a\r\nb\x1b[201~"),
+            "\x1b[200~a\nb[201~\x1b[201~"
+        );
+        let click = mouse::Event {
+            button: mouse::Button::Left,
+            action: mouse::Action::Down,
+            column: 4,
+            row: 2,
+            modifiers: Default::default(),
+        };
+        assert_eq!(
+            model.encode_mouse(click).as_deref(),
+            Some(b"\x1b[<0;5;3M".as_slice())
+        );
+
+        model.feed(&b"line\r\n".repeat(12));
+        model.scroll(2);
+        assert_eq!(model.encode_mouse(click), None);
+        model.scroll(-10);
+
+        model.feed(b"\x1b[<1u\x1b[?1000l\x1b[?1049;1007h");
+        assert_eq!(
+            model.encode_wheel(0, 0, 2, Default::default()).as_deref(),
+            Some(b"\x1bOA\x1bOA".as_slice())
+        );
+    }
+
+    #[test]
+    fn inspects_command_blocks_links_sticky_headers_and_reveals_live_rows() {
+        let mut model = TerminalModel::new(Geometry::new(40, 5, 8., 16.), Default::default());
+        model.feed(
+            concat!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07cargo test\x1b]133;C\x07\r\n",
+                "ok 1\r\nhttps://example.com/docs\r\n\x1b]133;D;0\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07cargo check\x1b]133;C\x07\r\n",
+                "err 1\r\nerr 2\r\nerr 3\r\nerr 4\r\nerr 5\r\n\x1b]133;D;101\x07",
+                "\x1b]133;A\x07$ "
+            )
+            .as_bytes(),
+        );
+
+        let latest = model.latest_command_context().unwrap();
+        assert_eq!(latest.command, "cargo check");
+        assert!(!latest.success);
+        assert!(latest.tail.iter().any(|line| line == "err 5"));
+
+        let first = model.command_context(0).unwrap();
+        assert_eq!(first.command, "cargo test");
+        assert!(first.success);
+
+        model.scroll(1);
+        assert_eq!(model.sticky_scroll(2, &[]).unwrap().reveal, (3, 3));
+        model.scroll(2);
+        let sticky = model.sticky_scroll(2, &[]).unwrap();
+        assert_eq!(sticky.reveal, (0, 0));
+        let stale_rev = sticky.view.revision;
+        model.reveal(sticky.reveal.0, stale_rev);
+        assert_eq!(model.view().top, 0);
+        let link = model.link_at((2, 4)).unwrap();
+        assert_eq!(
+            link.target,
+            links::Target::Web("https://example.com/docs".into())
+        );
+
+        model.feed(b"echo");
+        model.reveal(3, stale_rev);
+        assert_ne!(model.view().top, 3);
+
+        model.feed(b"\x1b[?1049h");
+        assert!(model.latest_command_context().is_none());
+        assert!(model.sticky_scroll(2, &[]).is_none());
     }
 }
