@@ -268,8 +268,14 @@ pub(crate) fn run(
             }
         }
 
+        // Flush synchronous VT replies (CPR, color queries, auto-replies) before
+        // publishing the frame so waking consumers observe causal wire order.
+        let mut write_state = pending.flush(transport, &writes)?;
         let wait = schedule.tick(shared);
-        let write_state = pending.flush(transport, &writes)?;
+        if write_state == WriteOutcome::Idle {
+            // Drain any reply released by an expired DEC 2026 sync block in tick().
+            write_state = pending.flush(transport, &writes)?;
+        }
         if shared.closing.load(Ordering::Acquire) {
             return Ok(None);
         }
