@@ -99,6 +99,8 @@ pub mod paste;
 
 #[path = "model/command_context.rs"]
 pub mod command_context;
+#[path = "model/row_diff.rs"]
+pub mod row_diff;
 #[path = "model/search.rs"]
 pub mod search;
 #[path = "model/selection.rs"]
@@ -110,6 +112,7 @@ pub mod sticky_scroll;
 pub mod theme;
 pub use buffer::Buffer;
 pub use html::HtmlMetrics;
+pub use row_diff::RowDiffCache;
 pub use scrolling::{ScrollViewport, WheelMovement};
 
 /// Zero-based absolute buffer row and terminal column. A wide glyph spans
