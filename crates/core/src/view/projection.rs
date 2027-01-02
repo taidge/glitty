@@ -2,7 +2,6 @@
 use crate::{
     Frame, Geometry, GridCursorShape, Point, Run, Span,
     client::screen::Paint,
-    colors::Source,
     theme::{Palette, Rgb},
 };
 use alacritty_terminal::{
@@ -28,15 +27,6 @@ fn rgb([r, g, b]: Rgb) -> AnsiRgb {
     AnsiRgb { r, g, b }
 }
 
-fn hex(s: &str) -> Option<Rgb> {
-    let value = s.strip_prefix('#')?;
-    if value.len() != 6 {
-        return None;
-    }
-    let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
-}
-
 impl CellPaint {
     fn plain(palette: &Palette) -> Self {
         Self {
@@ -50,31 +40,7 @@ impl CellPaint {
     }
 
     fn from_span(s: &Span, palette: &Palette) -> Self {
-        let resolve = |source| match source {
-            Source::Fixed(rgb) => rgb,
-            Source::Slot(slot) => palette.ansi[usize::from(slot)],
-        };
-        let (fg, bg) = if let Some(ink) = s.ink {
-            let fg = ink.fg.map(resolve).unwrap_or(palette.foreground);
-            let bg = ink.bg.map(resolve);
-            if ink.inverse {
-                (bg.unwrap_or(palette.background), Some(fg))
-            } else {
-                (fg, bg)
-            }
-        } else {
-            // Legacy or host-built frames may carry only literal colors.
-            (
-                hex(&s.color).unwrap_or(palette.foreground),
-                hex(&s.background),
-            )
-        };
-        let foreground = if s.ink.is_some_and(|ink| ink.is_dim()) {
-            let base = bg.unwrap_or(palette.background);
-            std::array::from_fn(|i| u8::midpoint(fg[i], base[i]))
-        } else {
-            fg
-        };
+        let (foreground, bg) = s.resolved_colors(palette);
         let style = s.rendition();
         Self {
             foreground,

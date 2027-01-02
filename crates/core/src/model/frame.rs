@@ -60,9 +60,72 @@ pub(super) fn resolve(color: Color, colors: &Colors) -> Option<Rgb> {
 }
 
 fn hex(color: Option<Rgb>) -> String {
-    color
-        .map(|Rgb { r, g, b }| format!("#{r:02X}{g:02X}{b:02X}"))
-        .unwrap_or_default()
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    match color {
+        Some(Rgb { r, g, b }) => {
+            let bytes = [
+                b'#',
+                HEX[usize::from(r >> 4)],
+                HEX[usize::from(r & 15)],
+                HEX[usize::from(g >> 4)],
+                HEX[usize::from(g & 15)],
+                HEX[usize::from(b >> 4)],
+                HEX[usize::from(b & 15)],
+            ];
+            String::from_utf8(bytes.to_vec()).unwrap()
+        }
+        None => String::new(),
+    }
+}
+
+pub(crate) fn parse_hex(s: &str) -> Option<crate::theme::Rgb> {
+    let value = s.strip_prefix('#')?;
+    if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+impl Span {
+    /// Parse literal `#RRGGBB` foreground and background fields into RGB bytes
+    /// (including values rewritten by [`crate::colors::Settings::paint_with`]).
+    pub fn literal_colors(&self) -> (Option<crate::theme::Rgb>, Option<crate::theme::Rgb>) {
+        (parse_hex(&self.color), parse_hex(&self.background))
+    }
+
+    /// Resolve foreground and optional background RGB bytes directly from
+    /// captured cell [`crate::colors::Ink`] against `palette` without hex parsing,
+    /// falling back to literal `#RRGGBB` strings on synthetic host spans.
+    pub fn resolved_colors(
+        &self,
+        palette: &crate::theme::Palette,
+    ) -> (crate::theme::Rgb, Option<crate::theme::Rgb>) {
+        use crate::colors::Source;
+        let resolve = |source| match source {
+            Source::Fixed(rgb) => rgb,
+            Source::Slot(slot) => palette.ansi[usize::from(slot)],
+        };
+        let (fg, bg) = if let Some(ink) = self.ink {
+            let fg = ink.fg.map(resolve).unwrap_or(palette.foreground);
+            let bg = ink.bg.map(resolve);
+            if ink.inverse {
+                (bg.unwrap_or(palette.background), Some(fg))
+            } else {
+                (fg, bg)
+            }
+        } else {
+            let (fg, bg) = self.literal_colors();
+            (fg.unwrap_or(palette.foreground), bg)
+        };
+        let foreground = if self.ink.is_some_and(|ink| ink.is_dim()) {
+            let base = bg.unwrap_or(palette.background);
+            std::array::from_fn(|i| u8::midpoint(fg[i], base[i]))
+        } else {
+            fg
+        };
+        (foreground, bg)
+    }
 }
 
 pub(super) fn cell_colors(cell: &Cell, colors: &Colors) -> (Option<Rgb>, Option<Rgb>) {
@@ -364,5 +427,61 @@ mod tests {
         assert_eq!((saved.top, saved.scrollback, saved.cursor), (0, 1, None));
         assert_eq!(saved.lines[0][0].text, "a b");
         assert_eq!(saved.lines[1][0].text, "c");
+    }
+
+    #[test]
+    fn span_rgb_accessors_resolve_slots_dim_inverse_and_strict_hex_literals() {
+        let mut g = Grid::<Cell>::new(1, 6, 0);
+        g[Line(0)][Column(0)].c = 'r';
+        g[Line(0)][Column(0)].fg = Color::Named(NamedColor::Red);
+        g[Line(0)][Column(1)].c = 'd';
+        g[Line(0)][Column(1)].fg = Color::Spec(Rgb {
+            r: 100,
+            g: 120,
+            b: 140,
+        });
+        g[Line(0)][Column(1)].flags = Flags::DIM;
+        g[Line(0)][Column(2)].c = 'i';
+        g[Line(0)][Column(2)].flags = Flags::INVERSE;
+
+        let mut frame = snapshot(
+            &g,
+            TermMode::empty(),
+            &Colors::default(),
+            CursorStyle::default(),
+        );
+        let mut palette = crate::theme::Palette::default();
+        palette.ansi[1] = [12, 200, 90];
+        assert_eq!(
+            frame.lines[0][0].resolved_colors(&palette),
+            ([12, 200, 90], None)
+        );
+        let expected_dim =
+            std::array::from_fn(|i| u8::midpoint([100, 120, 140][i], palette.background[i]));
+        assert_eq!(
+            frame.lines[0][1].resolved_colors(&palette),
+            (expected_dim, None)
+        );
+        assert_eq!(
+            frame.lines[0][2].resolved_colors(&palette),
+            (palette.background, Some(palette.foreground))
+        );
+
+        crate::colors::Settings::default().paint_with(&mut frame, palette);
+        assert!(frame.lines[0][0].literal_colors().0.is_some());
+
+        let synthetic = Span {
+            col: 0,
+            text: "x".into(),
+            color: "#1a2B3c".into(),
+            background: "#+12345".into(),
+            bold: false,
+            ink: None,
+        };
+        assert_eq!(synthetic.literal_colors(), (Some([0x1a, 0x2b, 0x3c]), None));
+        assert_eq!(
+            synthetic.resolved_colors(&palette),
+            ([0x1a, 0x2b, 0x3c], None)
+        );
     }
 }
