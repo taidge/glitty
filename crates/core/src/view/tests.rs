@@ -197,3 +197,28 @@ fn persistent_decorator_ime_preedit_and_key_interceptor_cooperate_across_refresh
     assert!(pane.key("Escape", Modifiers::default(), 1).is_ok());
     assert!(pane.key("Escape", Modifiers::default(), 1).is_err());
 }
+
+#[test]
+fn read_only_present_with_preserves_one_shot_highlights_across_focus_and_resize() {
+    let host = App::memory();
+    let pane = TerminalView::read_only();
+    pane.set_geometry(Geometry::new(12, 2, 8., 16.)).unwrap();
+    let frame = parse("hello");
+    pane.present_with(&frame, |(row, col), paint| {
+        if row == 0 && col < 2 {
+            paint.background = Some([77, 88, 99]);
+        }
+    });
+    assert!(!pane.has_retained_frame());
+    host.mount(pane.widget(host.scope())).unwrap();
+    host.settle(16).unwrap();
+
+    pane.focus(true).unwrap();
+    pane.set_geometry(Geometry::new(10, 2, 9., 18.)).unwrap();
+    host.settle(16).unwrap();
+
+    let runs = pane.rendered_runs();
+    assert_eq!(runs[0].text, "he");
+    assert_eq!(runs[0].background(), Some([77, 88, 99]));
+    assert_eq!(runs[0].geometry, Geometry::new(10, 2, 9., 18.));
+}

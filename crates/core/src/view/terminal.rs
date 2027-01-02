@@ -15,6 +15,7 @@ use std::{
     cell::{Cell, RefCell},
     io,
     rc::Rc,
+    sync::Arc,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -40,10 +41,11 @@ struct State {
     geometry: Cell<Geometry>,
     focused: Cell<bool>,
     palette: Cell<Palette>,
+    effective_palette: Cell<Palette>,
     cursor: Cell<Option<(usize, usize, usize)>>,
     mounted: Cell<Option<Mounted>>,
     pending: RefCell<Option<Surface>>,
-    last_frame: RefCell<Option<Frame>>,
+    readonly_frame: RefCell<Option<Arc<Frame>>>,
     decorator: RefCell<Option<Decorator>>,
     decorator_gen: Cell<u64>,
     key_interceptor: RefCell<Option<KeyFilter>>,
@@ -159,7 +161,7 @@ impl TerminalView {
             ));
         }
         if let Some(frame) = frame {
-            view.present(&frame);
+            view.present_shared(&frame);
         }
         view
     }
@@ -170,15 +172,17 @@ impl TerminalView {
     }
 
     fn create(controller: Option<Controller>) -> Self {
+        let palette = Palette::default();
         Self(Rc::new(State {
             controller,
             geometry: Cell::new(Geometry::new(80, 24, 8., 20.)),
             focused: Cell::new(false),
-            palette: Cell::new(Palette::default()),
+            palette: Cell::new(palette),
+            effective_palette: Cell::new(palette),
             cursor: Cell::new(None),
             mounted: Cell::new(None),
             pending: RefCell::new(None),
-            last_frame: RefCell::new(None),
+            readonly_frame: RefCell::new(None),
             decorator: RefCell::new(None),
             decorator_gen: Cell::new(0),
             key_interceptor: RefCell::new(None),
@@ -352,12 +356,12 @@ impl TerminalView {
             .as_ref()
             .and_then(Controller::snapshot_frame)
         {
-            self.present(&frame);
+            self.project_frame(&frame);
             return true;
         }
-        let cached = self.0.last_frame.borrow().clone();
+        let cached = self.0.readonly_frame.borrow().clone();
         if let Some(frame) = cached {
-            self.present(&frame);
+            self.project_frame(&frame);
             return true;
         }
         false
@@ -427,10 +431,7 @@ impl TerminalView {
         else {
             return;
         };
-        let palette = self.0.last_frame.borrow().as_ref().map_or_else(
-            || self.0.palette.get(),
-            |f| f.overrides.apply(self.0.palette.get()),
-        );
+        let palette = self.0.effective_palette.get();
         let preedit = self.preedit_runs(palette);
         let strokes = mounted
             .runs
@@ -446,10 +447,29 @@ impl TerminalView {
     /// Applied on the next presentation. Snapshot OSC overrides still win.
     pub fn set_palette(&self, palette: Palette) {
         self.0.palette.set(palette);
+        if self.0.mounted.get().is_none() && self.0.pending.borrow().is_none() {
+            self.0.effective_palette.set(palette);
+        }
+    }
+
+    /// Present an `Arc<Frame>` without cloning `Frame` on read-only views.
+    pub fn present_shared(&self, frame: &Arc<Frame>) {
+        if self.0.controller.is_none() {
+            self.0.readonly_frame.replace(Some(frame.clone()));
+        }
+        self.project_frame(frame);
     }
 
     pub fn present(&self, frame: &Frame) {
-        self.0.last_frame.replace(Some(frame.clone()));
+        // Live views pull `Arc<Frame>` directly from `Controller::snapshot_frame`
+        // on `refresh()`, avoiding deep `Frame` clones on 120 Hz repaints.
+        if self.0.controller.is_none() {
+            self.0.readonly_frame.replace(Some(Arc::new(frame.clone())));
+        }
+        self.project_frame(frame);
+    }
+
+    fn project_frame(&self, frame: &Frame) {
         let palette = self.0.palette.get();
         let generation = self.0.decorator_gen.get();
         let taken = self.0.decorator.borrow_mut().take();
@@ -475,7 +495,9 @@ impl TerminalView {
     }
 
     pub fn present_with(&self, frame: &Frame, decorate: impl FnMut(Point, &mut CellPaint)) {
-        self.0.last_frame.replace(Some(frame.clone()));
+        // One-shot custom projections own their runs: clear any cached read-only
+        // frame so `focus` and `set_geometry` preserve these decorations in place.
+        self.0.readonly_frame.replace(None);
         let palette = self.0.palette.get();
         let runs = project_with(
             frame,
@@ -491,7 +513,7 @@ impl TerminalView {
     }
 
     pub fn present_runs(&self, mut runs: Vec<Run>) {
-        self.0.last_frame.replace(None);
+        self.0.readonly_frame.replace(None);
         for run in &mut runs {
             run.geometry = self.geometry();
         }
@@ -502,6 +524,7 @@ impl TerminalView {
     }
 
     fn publish(&self, surface: Surface) {
+        self.0.effective_palette.set(surface.palette);
         self.0.cursor.set(
             surface
                 .runs
@@ -568,12 +591,7 @@ impl TerminalView {
                         r.geometry = geometry;
                     }
                 });
-                if let Ok(lines) = mounted
-                    .runs
-                    .try_with_untracked(|runs| rules(runs, self.0.palette.get().cursor))
-                {
-                    let _ = mounted.strokes.try_revise(|v| *v = lines);
-                }
+                self.sync_preedit();
             }
             if let Some(surface) = self.0.pending.borrow_mut().as_mut() {
                 for r in &mut surface.runs {
@@ -705,5 +723,24 @@ impl TerminalView {
     /// Errors from asynchronous Glory focus, pointer or layout callbacks.
     pub fn take_error(&self) -> Option<io::Error> {
         self.0.error.take()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_retained_frame(&self) -> bool {
+        self.0.readonly_frame.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn rendered_runs(&self) -> Vec<Run> {
+        if let Some(mounted) = self.0.mounted.get()
+            && let Ok(runs) = mounted.runs.try_with_untracked(Clone::clone)
+        {
+            return runs;
+        }
+        self.0
+            .pending
+            .borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.runs.clone())
     }
 }
