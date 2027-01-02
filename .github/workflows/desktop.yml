@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -52,7 +56,89 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libxkbcommon-dev xvfb xauth fonts-dejavu-core fonts-noto-cjk dbus-x11 at-spi2-core
-      - run: rustup update stable --no-self-update
+      - name: Rust stable toolchain (Unix)
+        if: runner.os != 'Windows'
+        run: rustup update stable --no-self-update
+      - name: Rust stable toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          [string]$cargoToml = Get-Content -Raw Cargo.toml
+          if ($cargoToml -notmatch '(?m)^\s*rust-version\s*=\s*"(\d+)\.(\d+)(?:\.(\d+))?"') {
+            throw "Could not parse workspace rust-version from Cargo.toml"
+          }
+          $reqPatch = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+          $reqVersion = [version]::new([int]$Matches[1], [int]$Matches[2], $reqPatch)
+
+          function Test-HealthyCompiler {
+            $verLines = @(& rustc +stable -V 2>$null)
+            if ($LASTEXITCODE -ne 0 -or $verLines.Count -eq 0) {
+              return $false
+            }
+            [string]$ver = [string]$verLines[0]
+            if ($ver -notmatch '^rustc (\d+)\.(\d+)\.(\d+)') {
+              return $false
+            }
+            $curVersion = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+            if ($curVersion -lt $reqVersion) {
+              return $false
+            }
+            $libLines = @(& rustc +stable --print target-libdir 2>$null)
+            if ($LASTEXITCODE -ne 0 -or $libLines.Count -eq 0) {
+              return $false
+            }
+            [string]$libdir = ([string]$libLines[0]).Trim()
+            return (-not [string]::IsNullOrWhiteSpace($libdir) -and (Test-Path (Join-Path $libdir 'libstd-*')))
+          }
+
+          function Test-HealthyClippy {
+            $null = @(& cargo +stable clippy -V 2>$null)
+            return ($LASTEXITCODE -eq 0)
+          }
+
+          if ((Test-HealthyCompiler) -and (Test-HealthyClippy)) {
+            Write-Host "Using preinstalled $(& rustc +stable -V) (>= $reqVersion) with rust-std and clippy"
+          } else {
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $HOME '.rustup' }
+            $homeBytes = [System.Text.Encoding]::UTF8.GetBytes($rustupHome.TrimEnd('\', '/').ToLowerInvariant())
+            $homeHash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($homeBytes)).Replace('-', '')).Substring(0, 16)
+            $mutexName = "Global\GlittyRustupStable_$homeHash"
+            $mutex = [System.Threading.Mutex]::new($false, $mutexName)
+            $locked = $false
+            try {
+              try {
+                $locked = $mutex.WaitOne([TimeSpan]::FromMinutes(10))
+              } catch [System.Threading.AbandonedMutexException] {
+                $locked = $true
+              }
+              if (-not $locked) {
+                throw "Timed out waiting 10 minutes for $mutexName"
+              }
+              if (-not (Test-HealthyCompiler)) {
+                & rustup update stable --no-self-update
+                $updateExit = $LASTEXITCODE
+                if ($updateExit -ne 0) {
+                  throw "rustup update stable failed with exit code $updateExit"
+                }
+              }
+              if (-not (Test-HealthyClippy)) {
+                & rustup component add clippy --toolchain stable
+                $clippyExit = $LASTEXITCODE
+                if ($clippyExit -ne 0) {
+                  throw "rustup component add clippy failed with exit code $clippyExit"
+                }
+              }
+              if (-not ((Test-HealthyCompiler) -and (Test-HealthyClippy))) {
+                throw "Installed stable toolchain does not satisfy rust-version >= $reqVersion with rust-std and clippy"
+              }
+            } finally {
+              if ($locked) {
+                $mutex.ReleaseMutex()
+              }
+              $mutex.Dispose()
+            }
+          }
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -61,9 +147,7 @@ jobs:
           key: desktop-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
       - name: Clippy
         if: runner.os == 'Windows'
-        run: |
-          rustup component add clippy --toolchain stable
-          cargo +stable clippy --release --workspace --all-targets --locked -- -D warnings
+        run: cargo +stable clippy --release --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable build --workspace --release --locked
       - run: cargo +stable test --workspace --release --locked
       - name: Headless model and shared PTY contracts
