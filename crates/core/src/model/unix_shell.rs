@@ -10,6 +10,7 @@ const ZSH_FILES: [(&str, &str); 4] = [
 ];
 const FISH: &str = include_str!("shell_integration.fish");
 const ORIGINAL: &str = "GLITTY_ORIGINAL_ZDOTDIR";
+const HAD_ZDOTDIR: &str = "GLITTY_ZSH_HAD_ZDOTDIR";
 const FIXTURE: &str = "GLITTY_ZSH_FIXTURE";
 
 use std::{
@@ -77,8 +78,14 @@ fn install_zsh(
         file.flush()?;
     }
     match command.get_env("ZDOTDIR").map(ToOwned::to_owned) {
-        Some(original) => command.env(ORIGINAL, original),
-        None => command.env_remove(ORIGINAL),
+        Some(original) => {
+            command.env(ORIGINAL, original);
+            command.env(HAD_ZDOTDIR, "1");
+        }
+        None => {
+            command.env_remove(ORIGINAL);
+            command.env(HAD_ZDOTDIR, "0");
+        }
     }
     command.env(FIXTURE, if fixture { "1" } else { "0" });
     command.env("ZDOTDIR", dir.path());

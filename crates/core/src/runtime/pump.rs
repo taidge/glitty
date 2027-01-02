@@ -45,9 +45,13 @@ pub(super) fn run(
             "Missing PTY program",
         ));
     };
-    let program = exe
+    let raw_program = exe
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "PTY program is not UTF-8"))?;
+    #[cfg(windows)]
+    let program = quote_windows_program(raw_program)?;
+    #[cfg(not(windows))]
+    let program = raw_program.to_owned();
     let mut args = Vec::with_capacity(raw_args.len());
     for arg in raw_args {
         args.push(
@@ -59,7 +63,7 @@ pub(super) fn run(
         );
     }
     let mut options = tty::Options {
-        shell: Some(tty::Shell::new(program.to_owned(), args)),
+        shell: Some(tty::Shell::new(program, args)),
         working_directory: Some(spec.cwd.clone()),
         env: [
             ("TERM".into(), "xterm-256color".into()),
@@ -89,11 +93,6 @@ pub(super) fn run(
             }
             None => {
                 options.env.remove(key);
-                if key == "GLITTY_ORIGINAL_ZDOTDIR" && std::env::var_os(key).is_some() {
-                    options
-                        .env
-                        .insert("GLITTY_ZSH_HAD_ZDOTDIR".into(), "0".into());
-                }
             }
         }
     }
@@ -122,6 +121,30 @@ pub(super) fn run(
     let _ = pty.deregister(poll);
     drop(startup_files);
     result
+}
+
+/// Alacritty's Windows ConPTY backend passes `Shell::program` verbatim into
+/// `CreateProcessW(NULL, lpCommandLine, ...)`. Quote paths containing spaces
+/// or tabs (without double-quoting pre-quoted strings) to prevent CWE-428
+/// unquoted search-path hijacking and UCRT `argv[0]` splitting.
+#[cfg(any(windows, test))]
+fn quote_windows_program(program: &str) -> io::Result<String> {
+    let inner = if program.len() >= 2 && program.starts_with('"') && program.ends_with('"') {
+        &program[1..program.len() - 1]
+    } else {
+        program
+    };
+    if inner.is_empty() || inner.contains('"') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid quotes in PTY program path",
+        ));
+    }
+    if inner.contains([' ', '\t']) {
+        Ok(format!("\"{inner}\""))
+    } else {
+        Ok(inner.to_owned())
+    }
 }
 
 fn drive(
@@ -365,5 +388,33 @@ mod tests {
         let mut tail = start.to_vec();
         assert!(!pending.write(&mut tail, &h.writes).unwrap());
         assert_eq!(tail, b"\x1b[200~ok\x1b[201~");
+    }
+
+    #[test]
+    fn windows_program_paths_with_spaces_are_quoted_once_and_embedded_quotes_rejected() {
+        assert_eq!(
+            quote_windows_program(r"C:\Program Files\PowerShell\7\pwsh.exe").unwrap(),
+            r#""C:\Program Files\PowerShell\7\pwsh.exe""#
+        );
+        assert_eq!(
+            quote_windows_program(r#""C:\Program Files\PowerShell\7\pwsh.exe""#).unwrap(),
+            r#""C:\Program Files\PowerShell\7\pwsh.exe""#
+        );
+        assert_eq!(
+            quote_windows_program(r"C:\Windows\System32\cmd.exe").unwrap(),
+            r"C:\Windows\System32\cmd.exe"
+        );
+        for bad in [
+            "",
+            "\"\"",
+            r#"C:\bad"quote\pwsh.exe"#,
+            r#""C:\unclosed.exe"#,
+        ] {
+            assert_eq!(
+                quote_windows_program(bad).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{bad:?}"
+            );
+        }
     }
 }
