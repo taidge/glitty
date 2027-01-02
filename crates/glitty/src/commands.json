@@ -17,6 +17,7 @@
   ["split-down", "Split down", "Ctrl+Shift+E", {"split":"rows"}],
   ["swap", "Swap with next pane", "", "swap"],
   ["detach", "Move pane to new tab", "", "detach"],
+  ["merge-pane", "Move pane to next tab", "", "mergepane"],
   ["zoom", "Toggle pane zoom", "Ctrl+Shift+Z", "zoom"],
   ["balance", "Balance panes", "Ctrl+Shift+B", "balance"],
   ["find", "Search history", "Ctrl+Shift+F", "find"],
