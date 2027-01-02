@@ -189,7 +189,9 @@ fn custom_transport_drives_session_replies_search_paste_guard_and_resize_retry()
         if changes.title.is_some() {
             saw_title = changes.title;
         }
-        if frame_text(&session).contains("hello-ssh")
+        if saw_started
+            && saw_title.as_deref() == Some("prod-shell")
+            && frame_text(&session).contains("hello-ssh")
             && remote.state.lock().unwrap().tx == b"\x1b[2;14R"
         {
             break;
