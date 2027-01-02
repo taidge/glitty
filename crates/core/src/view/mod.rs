@@ -3,7 +3,7 @@
 mod projection;
 mod terminal;
 pub use projection::{CellPaint, project, project_with};
-pub use terminal::TerminalView;
+pub use terminal::{KeyInput, TerminalView};
 
 use crate::Run;
 use glory::{
