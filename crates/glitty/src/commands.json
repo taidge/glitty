@@ -21,6 +21,8 @@
   ["balance", "Balance panes", "Ctrl+Shift+B", "balance"],
   ["find", "Search history", "Ctrl+Shift+F", "find"],
   ["copy", "Copy selection", "Ctrl+Shift+C", "copy"],
+  ["copy-last-output", "Copy last command output", "Ctrl+Shift+O", "copylastoutput"],
+  ["copy-prompt-output", "Copy selected prompt output", "", "copypromptoutput"],
   ["paste", "Paste from clipboard", "Ctrl+Shift+V", "paste"],
   ["readonly", "Toggle read only", "Ctrl+Shift+R", "readonly"],
   ["reload", "Reload settings", "Ctrl+Shift+Comma", "reload"],

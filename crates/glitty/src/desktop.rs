@@ -84,6 +84,8 @@ pub enum Action {
     Close(u64),
     Switch(u64),
     Copy,
+    CopyLastOutput,
+    CopyPromptOutput,
     Paste,
 }
 #[derive(Debug)]
@@ -860,6 +862,42 @@ impl Desktop {
                 },
                 None => self.notify("Select text to copy"),
             },
+            Action::CopyLastOutput | Action::CopyPromptOutput => {
+                use glitty_core::marks::CommandOutputError as E;
+                let is_last = matches!(action, Action::CopyLastOutput);
+                let result = if is_last {
+                    self.current().last_command_output()
+                } else {
+                    self.current().navigated_command_output()
+                };
+                match result {
+                    Ok(out) => match self.clipboard().and_then(|cb| Ok(cb.set_text(out)?)) {
+                        Ok(()) => self.notify(if is_last {
+                            "Copied last command output"
+                        } else {
+                            "Copied selected prompt output"
+                        }),
+                        Err(e) => self.notify(e.to_string()),
+                    },
+                    Err(E::AlternateScreen) => {
+                        self.notify("Command output unavailable on alternate screen")
+                    }
+                    Err(E::NoMarkedCommand) => self.notify("No marked command · requires OSC 133"),
+                    Err(E::NoNavigatedPrompt) => {
+                        self.notify("Navigate to a prompt first · Ctrl+Shift+ArrowUp")
+                    }
+                    Err(E::CommandRunning) => self.notify(if is_last {
+                        "Last command is still running"
+                    } else {
+                        "Selected command is still running"
+                    }),
+                    Err(E::EmptyOutput) => self.notify(if is_last {
+                        "Last command produced no output"
+                    } else {
+                        "Selected command produced no output"
+                    }),
+                }
+            }
             Action::Paste => match self.clipboard().and_then(|cb| Ok(cb.get_text()?)) {
                 Ok(s) => self.paste(s),
                 Err(_) => self.notify("No clipboard text available"),

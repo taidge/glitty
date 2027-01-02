@@ -170,28 +170,49 @@ impl Buffer {
     /// Discard the empty command-line tail and prompt-line prefix. Keep
     /// indentation and intermediate empty lines in the actual output.
     fn output_bounds(&self, start: Point, end: Point) -> Option<Hit> {
-        let cols = self.grid.columns();
-        if start >= end || end.0 > self.bottom() || end.1 > cols {
-            return None;
-        }
-        let mut first = None;
-        let mut last = start;
-        for row in start.0..=end.0 {
-            let line = row_at(&self.grid, self.base(), row);
-            let from = if row == start.0 { start.1 } else { 0 };
-            let to = if row == end.0 { end.1 } else { cols };
-            for (_, right, c, extra) in glyphs(line, from..to) {
-                if !c.is_whitespace() || extra.iter().any(|mark| !mark.is_whitespace()) {
-                    first.get_or_insert((row, from));
-                    last = (row, right.min(to));
-                }
+        grid_output_bounds(&self.grid, self.base(), start, end)
+    }
+}
+
+pub(crate) fn grid_output_bounds(
+    grid: &alacritty_terminal::Grid<alacritty_terminal::term::cell::Cell>,
+    base: usize,
+    start: Point,
+    end: Point,
+) -> Option<Hit> {
+    let cols = grid.columns();
+    let bottom = base.saturating_add(grid.total_lines().saturating_sub(1));
+    if start >= end || start.0 < base || end.0 > bottom || end.1 > cols {
+        return None;
+    }
+    let mut first = None;
+    let mut last = start;
+    for row in start.0..=end.0 {
+        let line = row_at(grid, base, row);
+        let from = if row == start.0 { start.1 } else { 0 };
+        let to = if row == end.0 { end.1 } else { cols };
+        for (_, right, c, extra) in glyphs(line, from..to) {
+            if !c.is_whitespace() || extra.iter().any(|mark| !mark.is_whitespace()) {
+                first.get_or_insert((row, from));
+                last = (row, right.min(to));
             }
         }
-        Some(Hit {
-            start: first?,
-            end: last,
-        })
     }
+    Some(Hit {
+        start: first?,
+        end: last,
+    })
+}
+
+pub(crate) fn grid_output_text(
+    grid: &alacritty_terminal::Grid<alacritty_terminal::term::cell::Cell>,
+    base: usize,
+    start: Point,
+    end: Point,
+) -> Option<String> {
+    let hit = grid_output_bounds(grid, base, start, end)?;
+    let text = crate::buffer::grid_text(grid, base, hit.start, hit.end, OUTPUT_LIMIT).0;
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
