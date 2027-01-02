@@ -2,11 +2,9 @@
 use super::*;
 
 mod launch;
-#[cfg(any(test, feature = "pty-portable", feature = "pty-alacritty"))]
 mod schedule;
-pub(crate) use launch::{Lifetime, launch};
-#[cfg(any(test, feature = "pty-portable", feature = "pty-alacritty"))]
-use schedule::Schedule;
+pub(crate) use launch::{Lifetime, Startup, launch, launch_transport, pty_size};
+pub(crate) use schedule::Schedule;
 #[cfg(feature = "pty-portable")]
 mod portable;
 #[cfg(feature = "pty-alacritty")]
@@ -15,11 +13,6 @@ mod pump;
 mod tests;
 
 pub(crate) enum Control {
-    // A model-only build exposes the same observer API without a receiver.
-    #[cfg_attr(
-        not(any(test, feature = "pty-portable", feature = "pty-alacritty")),
-        allow(dead_code)
-    )]
     Process(Foreground),
     Paint,
     Animate,
@@ -45,7 +38,6 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    #[cfg(any(test, feature = "pty-alacritty", feature = "pty-portable"))]
     pub(crate) fn finish_output(&self) {
         let mut display = self.source.0.lock().unwrap();
         // Flush any synchronized output first. A mode or geometry change can
@@ -296,6 +288,27 @@ impl Terminal {
         }
     }
 
+    /// Drive a custom byte-stream transport (such as SSH or WSL) with the
+    /// same parser, reply queue, adaptive repaint scheduler and close receipt.
+    pub fn spawn_transport(
+        title: impl Into<String>,
+        geometry: Geometry,
+        options: SpawnOptions,
+        transport: impl crate::transport::Transport,
+        wait_ready: bool,
+        notify: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        launch_transport(
+            title.into(),
+            geometry,
+            options,
+            Box::new(transport),
+            notify,
+            wait_ready,
+            |_| {},
+        )
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -534,9 +547,8 @@ impl Terminal {
     }
 
     pub(crate) fn wake_worker(&self) {
-        #[cfg(feature = "pty-alacritty")]
-        if let Some(poll) = self.finished.as_ref().and_then(|life| life.poll.as_ref()) {
-            let _ = poll.notify();
+        if let Some(life) = &self.finished {
+            life.wake();
         }
     }
 
@@ -584,10 +596,9 @@ pub(crate) struct Worker {
 }
 
 impl Shared {
-    #[cfg(any(test, feature = "pty-portable", feature = "pty-alacritty"))]
-    /// Both drivers enter the same parser and the same bounded reply queue.
-    /// Return whether the portable PTY control loop needs a new paint wake.
-    fn process(&self, bytes: &[u8], live: bool) -> bool {
+    /// All local and custom transports enter the same parser and bounded reply queue.
+    /// Return whether a blocking PTY control loop needs a new paint wake.
+    pub(crate) fn process(&self, bytes: &[u8], live: bool) -> bool {
         let mut state = self.source.0.lock().unwrap();
         // A descendant can keep the pipe open past the bounded tail drain.
         // Such reads may release OS backpressure but never mutate a final frame.

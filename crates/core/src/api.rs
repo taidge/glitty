@@ -228,6 +228,108 @@ impl SessionBuilder {
     }
 }
 
+/// Builder for a [`Session`] backed by a custom [`crate::Transport`]
+/// (such as an SSH channel, WSL bridge or remote multiplexer).
+pub struct TransportSessionBuilder {
+    title: String,
+    geometry: Geometry,
+    options: SessionOptions,
+    transport: Box<dyn crate::transport::Transport>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    replay: Option<String>,
+    notifications: bool,
+    auto_replies: auto_replies::Rules,
+}
+
+impl TransportSessionBuilder {
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+    pub fn geometry(mut self, geometry: Geometry) -> Self {
+        self.geometry = geometry;
+        self
+    }
+    pub fn history(mut self, lines: usize) -> Self {
+        self.options.history = lines;
+        self
+    }
+    pub fn options(mut self, options: SessionOptions) -> Self {
+        self.options = options;
+        self
+    }
+    pub fn replay(mut self, text: impl Into<String>) -> Self {
+        self.replay = Some(text.into());
+        self
+    }
+    pub fn notifications(mut self, enabled: bool) -> Self {
+        self.notifications = enabled;
+        self
+    }
+    pub fn auto_replies(mut self, rules: auto_replies::Rules) -> Self {
+        self.auto_replies = rules;
+        self
+    }
+    pub fn on_wake(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        self.wake = Arc::new(wake);
+        self
+    }
+    /// Wait for [`crate::Transport::open`] to complete before returning.
+    pub fn spawn(self) -> io::Result<Session> {
+        self.launch(true)
+    }
+    /// Return immediately and report startup readiness or failure via [`Session::drain_changes`].
+    pub fn start(self) -> io::Result<Session> {
+        self.launch(false)
+    }
+    fn launch(self, wait: bool) -> io::Result<Session> {
+        if self.title.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid session title",
+            ));
+        }
+        let geometry = self.geometry;
+        let options = self.options;
+        let config = SpawnOptions {
+            replay: self.replay,
+            notifications: self.notifications,
+            auto_replies: self.auto_replies,
+            scrollback: Scrollback::new(options.history),
+            ..Default::default()
+        };
+        let listener = client::Listener::new(move || (self.wake)());
+        let notifier = listener.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let flag = stopped.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stale = cancelled.clone();
+        let terminal = runtime::launch_transport(
+            self.title,
+            geometry,
+            config,
+            self.transport,
+            move |event| {
+                if matches!(event, Event::AutoRepliesStopped) {
+                    flag.store(true, Ordering::Release);
+                }
+                if matches!(event, Event::PasteCancelled) {
+                    stale.store(true, Ordering::Release);
+                }
+                notifier.notify();
+            },
+            wait,
+            |d| options.apply(d),
+        )
+        .map_err(io::Error::other)?;
+        let mut session = Session::attach(Arc::new(terminal), geometry, options, listener);
+        session.binding.stopped = stopped;
+        session.binding.cancelled = cancelled;
+        *session.binding.geometry.lock().unwrap() = Some(geometry);
+        Ok(session)
+    }
+}
+
 impl Session {
     pub fn builder(program: impl Into<PathBuf>) -> SessionBuilder {
         let cwd = std::env::current_dir();
@@ -241,6 +343,20 @@ impl Session {
         .builder();
         builder.cwd_error = cwd.err();
         builder
+    }
+    /// Build a full [`Session`] around any custom byte-stream [`crate::Transport`]
+    /// without requiring `pty-alacritty` or `pty-portable`.
+    pub fn transport(transport: impl crate::transport::Transport) -> TransportSessionBuilder {
+        TransportSessionBuilder {
+            title: String::from("remote"),
+            geometry: Geometry::new(80, 24, 8., 20.),
+            options: Default::default(),
+            transport: Box::new(transport),
+            wake: Arc::new(|| {}),
+            replay: None,
+            notifications: false,
+            auto_replies: Default::default(),
+        }
     }
     /// Host-only operations, including rule revocation and notification review.
     /// Pass a scoped controller to UI callbacks instead.

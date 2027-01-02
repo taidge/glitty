@@ -8,11 +8,22 @@ pub(crate) struct Lifetime {
     pub(super) reason: Arc<Mutex<Option<crate::ExitReason>>>,
     notifications: Sender<Option<Event>>,
     waiters: Waiters,
+    pub(super) waker: Option<Arc<dyn crate::transport::TransportWaker>>,
     #[cfg(feature = "pty-alacritty")]
     pub(super) poll: Option<Arc<polling::Poller>>,
 }
 
 impl Lifetime {
+    pub(super) fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+        #[cfg(feature = "pty-alacritty")]
+        if let Some(poll) = &self.poll {
+            let _ = poll.notify();
+        }
+    }
+
     pub(super) fn stop_notifications(&self) {
         let _ = self.notifications.send(None);
     }
@@ -30,10 +41,8 @@ impl Lifetime {
     }
 }
 
-#[cfg(any(feature = "pty-portable", feature = "pty-alacritty"))]
 struct Completion(Waiters);
 
-#[cfg(any(feature = "pty-portable", feature = "pty-alacritty"))]
 impl Drop for Completion {
     fn drop(&mut self) {
         if let Some(waiters) = self.0.lock().unwrap().take() {
@@ -44,15 +53,13 @@ impl Drop for Completion {
     }
 }
 
-#[cfg(any(feature = "pty-portable", feature = "pty-alacritty"))]
-pub(super) struct Startup {
-    started: Arc<AtomicBool>,
-    ready: Option<Sender<Result<(), String>>>,
+pub(crate) struct Startup {
+    pub(super) started: Arc<AtomicBool>,
+    pub(super) ready: Option<Sender<Result<(), String>>>,
 }
 
-#[cfg(any(feature = "pty-portable", feature = "pty-alacritty"))]
 impl Startup {
-    pub(super) fn complete(&mut self, shared: &Shared) {
+    pub(crate) fn complete(&mut self, shared: &Shared) {
         let mut display = shared.source.0.lock().unwrap();
         self.started.store(true, Ordering::Release);
         shared.pending.store(false, Ordering::Release);
@@ -65,7 +72,7 @@ impl Startup {
     }
 }
 
-pub(super) fn pty_size(geometry: Geometry) -> PtySize {
+pub(crate) fn pty_size(geometry: Geometry) -> PtySize {
     let w = geometry.window();
     PtySize {
         rows: w.num_lines,
@@ -169,6 +176,7 @@ pub(crate) fn launch(
         reason: reason.clone(),
         started: started.clone(),
         waiters,
+        waker: None,
         #[cfg(feature = "pty-alacritty")]
         poll: poll.clone(),
     };
@@ -278,6 +286,174 @@ pub(crate) fn launch(
                     ExitReason::Closed => return,
                 };
                 (shared.notify)(Event::Exit(message));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    if wait_ready {
+        handshake
+            .recv()
+            .map_err(|_| "Terminal startup interrupted".to_owned())??;
+    }
+    Ok(Terminal {
+        title,
+        shared,
+        input,
+        commands,
+        finished: Some(life),
+    })
+}
+
+pub(crate) fn launch_transport(
+    title: String,
+    geometry: Geometry,
+    options: SpawnOptions,
+    mut transport: Box<dyn crate::transport::Transport>,
+    notify: impl Fn(Event) + Send + Sync + 'static,
+    wait_ready: bool,
+    init: impl FnOnce(&mut Display),
+) -> Result<Terminal, String> {
+    let (input, writes) = mpsc::sync_channel(256);
+    let window = geometry.window();
+    let mut display = Display::new(
+        window.num_lines,
+        window.num_cols,
+        options.scrollback.lines(),
+        input.clone(),
+    );
+    display.cell_size = (window.cell_width, window.cell_height);
+    display.palette = options.palette;
+    if let Some(history) = options.replay {
+        display.restore_replay(&history);
+    }
+    display.notifications.configure(options.notifications);
+    display.set_interaction(options.interaction);
+    display.automatic.replace(options.auto_replies);
+    init(&mut display);
+
+    let (commands, events) = mpsc::channel();
+    let (ready, handshake) = mpsc::channel();
+    let started = Arc::new(AtomicBool::new(false));
+    let mut startup = Startup {
+        started: started.clone(),
+        ready: wait_ready.then_some(ready),
+    };
+    let waiters = Arc::new(Mutex::new(Some(Vec::new())));
+    let completion = Completion(waiters.clone());
+
+    let (waker, fallback_rx) = match transport.waker() {
+        Some(custom) => (Some(custom), None),
+        None => {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let waker: Arc<dyn crate::transport::TransportWaker> = Arc::new(move || {
+                let _ = tx.try_send(());
+            });
+            (Some(waker), Some(rx))
+        }
+    };
+
+    let reason = Arc::new(Mutex::new(None));
+    let (out, delivery) = mpsc::channel();
+    let life = Lifetime {
+        notifications: out.clone(),
+        reason: reason.clone(),
+        started: started.clone(),
+        waiters,
+        waker,
+        #[cfg(feature = "pty-alacritty")]
+        poll: None,
+    };
+
+    let shared = Arc::new(Shared {
+        source: BufferSource(Arc::new(Mutex::new(display))),
+        frame: Default::default(),
+        title: Default::default(),
+        directory: Default::default(),
+        notify: Box::new(move |event| {
+            if started.load(Ordering::Acquire) || matches!(event, Event::Exit(_)) {
+                let _ = out.send(Some(event));
+            }
+        }),
+        pending: AtomicBool::new(false),
+        closing: AtomicBool::new(false),
+        exited: AtomicBool::new(false),
+        application_cursor: AtomicBool::new(false),
+    });
+
+    let owner = Arc::downgrade(&shared);
+    thread::Builder::new()
+        .name("glitty-notify".into())
+        .spawn(move || {
+            while let Ok(Some(event)) = delivery.recv() {
+                if owner
+                    .upgrade()
+                    .is_none_or(|s| s.closing.load(Ordering::Acquire))
+                {
+                    break;
+                }
+                notify(event);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    let worker_shared = shared.clone();
+    let program = if title.is_empty() {
+        "session".to_owned()
+    } else {
+        title.clone()
+    };
+    thread::Builder::new()
+        .name("glitty-transport".into())
+        .spawn(move || {
+            let _completion = completion;
+            let result = if worker_shared.closing.load(Ordering::Acquire) {
+                Ok(None)
+            } else {
+                crate::transport::run(
+                    &worker_shared,
+                    &events,
+                    &mut *transport,
+                    geometry,
+                    writes,
+                    &mut startup,
+                    fallback_rx.as_ref(),
+                )
+                .map_err(|e| e.to_string())
+            };
+            transport.close();
+
+            use crate::ExitReason;
+            let end = if worker_shared.closing.load(Ordering::Acquire) {
+                ExitReason::Closed
+            } else {
+                match result {
+                    Ok(code) => ExitReason::Exited(code),
+                    Err(error) if startup.started.load(Ordering::Acquire) => {
+                        ExitReason::IoError(error)
+                    }
+                    Err(error) => ExitReason::StartupFailed(error),
+                }
+            };
+            worker_shared.exited.store(true, Ordering::Release);
+            if let Some(tx) = startup.ready.take() {
+                let message = match end {
+                    ExitReason::StartupFailed(error) => error,
+                    _ => "Terminal launch cancelled".to_owned(),
+                };
+                let _ = tx.send(Err(message));
+                return;
+            }
+            worker_shared.finish_output();
+            *reason.lock().unwrap() = Some(end.clone());
+            if !worker_shared.closing.load(Ordering::Acquire) {
+                let message = match end {
+                    ExitReason::Exited(Some(code)) => format!("{program} exited with code {code}"),
+                    ExitReason::Exited(None) => format!("{program} exited"),
+                    ExitReason::StartupFailed(error) | ExitReason::IoError(error) => {
+                        format!("Terminal error: {error}")
+                    }
+                    ExitReason::Closed => return,
+                };
+                (worker_shared.notify)(Event::Exit(message));
             }
         })
         .map_err(|e| e.to_string())?;
