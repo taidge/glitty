@@ -183,4 +183,17 @@ fn persistent_decorator_ime_preedit_and_key_interceptor_cooperate_across_refresh
     assert!(pane.key("x", Modifiers::default(), 1).is_err());
     pane.clear_key_interceptor();
     assert!(pane.key("C", ctrl_shift, 1).is_err());
+
+    // Re-entrantly clearing or mutating hooks inside a callback never panics.
+    let reentrant = pane.clone();
+    pane.set_key_interceptor(move |input| {
+        if input.key == "Escape" {
+            reentrant.clear_key_interceptor();
+            reentrant.set_preedit("");
+            return true;
+        }
+        false
+    });
+    assert!(pane.key("Escape", Modifiers::default(), 1).is_ok());
+    assert!(pane.key("Escape", Modifiers::default(), 1).is_err());
 }

@@ -45,7 +45,9 @@ struct State {
     pending: RefCell<Option<Surface>>,
     last_frame: RefCell<Option<Frame>>,
     decorator: RefCell<Option<Decorator>>,
+    decorator_gen: Cell<u64>,
     key_interceptor: RefCell<Option<KeyFilter>>,
+    interceptor_gen: Cell<u64>,
     preedit: RefCell<String>,
     error: RefCell<Option<io::Error>>,
 }
@@ -178,7 +180,9 @@ impl TerminalView {
             pending: RefCell::new(None),
             last_frame: RefCell::new(None),
             decorator: RefCell::new(None),
+            decorator_gen: Cell::new(0),
             key_interceptor: RefCell::new(None),
+            interceptor_gen: Cell::new(0),
             preedit: RefCell::new(String::new()),
             error: RefCell::new(None),
         }))
@@ -362,12 +366,20 @@ impl TerminalView {
     /// Install a persistent cell decorator (for selection, search matches or
     /// diagnostics) preserved across `refresh`, `focus`, `scroll` and `resize`.
     pub fn set_decorator(&self, decorate: impl FnMut(Point, &mut CellPaint) + 'static) {
+        self.0
+            .decorator_gen
+            .set(self.0.decorator_gen.get().wrapping_add(1));
         self.0.decorator.replace(Some(Box::new(decorate)));
         self.refresh();
     }
 
     pub fn clear_decorator(&self) {
-        if self.0.decorator.borrow_mut().take().is_some() {
+        let had = self.0.decorator.borrow().is_some();
+        self.0
+            .decorator_gen
+            .set(self.0.decorator_gen.get().wrapping_add(1));
+        self.0.decorator.replace(None);
+        if had {
             self.refresh();
         }
     }
@@ -375,10 +387,16 @@ impl TerminalView {
     /// Intercept logical keys before terminal encoding. Returning `true`
     /// marks the key as handled by a host shortcut.
     pub fn set_key_interceptor(&self, filter: impl FnMut(KeyInput<'_>) -> bool + 'static) {
+        self.0
+            .interceptor_gen
+            .set(self.0.interceptor_gen.get().wrapping_add(1));
         self.0.key_interceptor.replace(Some(Box::new(filter)));
     }
 
     pub fn clear_key_interceptor(&self) {
+        self.0
+            .interceptor_gen
+            .set(self.0.interceptor_gen.get().wrapping_add(1));
         self.0.key_interceptor.replace(None);
     }
 
@@ -433,14 +451,20 @@ impl TerminalView {
     pub fn present(&self, frame: &Frame) {
         self.0.last_frame.replace(Some(frame.clone()));
         let palette = self.0.palette.get();
-        let runs = if let Some(decorate) = self.0.decorator.borrow_mut().as_mut() {
-            project_with(
+        let generation = self.0.decorator_gen.get();
+        let taken = self.0.decorator.borrow_mut().take();
+        let runs = if let Some(mut decorate) = taken {
+            let out = project_with(
                 frame,
                 self.geometry(),
                 palette,
                 self.0.focused.get(),
                 |p, c| decorate(p, c),
-            )
+            );
+            if self.0.decorator_gen.get() == generation {
+                self.0.decorator.replace(Some(decorate));
+            }
+            out
         } else {
             super::projection::plain_runs(frame, self.geometry(), palette, self.0.focused.get())
         };
@@ -611,14 +635,20 @@ impl TerminalView {
         if !self.0.preedit.borrow().is_empty() {
             return Ok(());
         }
-        if let Some(filter) = self.0.key_interceptor.borrow_mut().as_mut()
-            && filter(KeyInput {
+        let generation = self.0.interceptor_gen.get();
+        let taken = self.0.key_interceptor.borrow_mut().take();
+        if let Some(mut filter) = taken {
+            let consumed = filter(KeyInput {
                 key,
                 modifiers,
                 event,
-            })
-        {
-            return Ok(());
+            });
+            if self.0.interceptor_gen.get() == generation {
+                self.0.key_interceptor.replace(Some(filter));
+            }
+            if consumed {
+                return Ok(());
+            }
         }
         self.controller()?.key(
             key,
