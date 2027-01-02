@@ -41,6 +41,20 @@ pub struct Rect {
     pub h: u32,
 }
 
+fn normalize_cell(cell: (f64, f64)) -> (f64, f64) {
+    let cw = if cell.0.is_finite() {
+        cell.0.clamp(1., 100.)
+    } else {
+        1.
+    };
+    let ch = if cell.1.is_finite() {
+        cell.1.clamp(1., 160.)
+    } else {
+        1.
+    };
+    (cw, ch)
+}
+
 impl Rect {
     pub fn window(w: u32, h: u32) -> Self {
         Self { x: 0, y: 0, w, h }
@@ -49,13 +63,14 @@ impl Rect {
     /// Compute terminal grid dimensions after subtracting symmetric horizontal
     /// and vertical edge padding (`inset_x` on left/right, `inset_y` on top/bottom).
     pub fn geometry_inset(self, cell: (f64, f64), inset_x: u32, inset_y: u32) -> Geometry {
+        let (cw, ch) = normalize_cell(cell);
         let pad_w = inset_x.saturating_mul(2);
         let pad_h = inset_y.saturating_mul(2);
         Geometry::new(
-            (self.w.saturating_sub(pad_w) as f64 / cell.0) as u16,
-            (self.h.saturating_sub(pad_h) as f64 / cell.1) as u16,
-            cell.0,
-            cell.1,
+            (self.w.saturating_sub(pad_w) as f64 / cw) as u16,
+            (self.h.saturating_sub(pad_h) as f64 / ch) as u16,
+            cw,
+            ch,
         )
     }
 
@@ -161,7 +176,7 @@ impl Layout {
     }
 
     /// Nesting depth of the split tree (`0` for a single leaf).
-    pub fn depth(&self) -> u8 {
+    pub fn depth(&self) -> usize {
         match self {
             Self::Leaf(_) => 0,
             Self::Split { children, .. } => children[0]
@@ -171,7 +186,8 @@ impl Layout {
         }
     }
 
-    /// Check whether every leaf placed inside `area` meets `(min_cols, min_rows)`.
+    /// Check whether every leaf placed inside `area` meets `(min_cols, min_rows)`
+    /// without relying on `Geometry::new`'s minimum `(2, 1)` clamping.
     pub fn fits_with_inset(
         &self,
         area: Rect,
@@ -180,20 +196,24 @@ impl Layout {
         min_cols: u16,
         min_rows: u16,
     ) -> bool {
+        let (cw, ch) = normalize_cell(cell);
+        let pad_w = inset.0.saturating_mul(2);
+        let pad_h = inset.1.saturating_mul(2);
         self.place(area).into_iter().all(|(_, rect)| {
-            let (cols, rows) = rect.geometry_inset(cell, inset.0, inset.1).size();
-            cols >= min_cols && rows >= min_rows
+            let cols = (rect.w.saturating_sub(pad_w) as f64 / cw) as usize;
+            let rows = (rect.h.saturating_sub(pad_h) as f64 / ch) as usize;
+            cols >= usize::from(min_cols) && rows >= usize::from(min_rows)
         })
     }
 
     /// Validate nesting depth (`<= max_depth`), divider percentages (`10..=90`),
     /// and unique leaf IDs, returning the set of leaf IDs on success.
-    pub fn validate(&self, max_depth: u8) -> Result<BTreeSet<u64>, &'static str> {
+    pub fn validate(&self, max_depth: usize) -> Result<BTreeSet<u64>, &'static str> {
         fn walk(
             node: &Layout,
             ids: &mut BTreeSet<u64>,
-            depth: u8,
-            max_depth: u8,
+            depth: usize,
+            max_depth: usize,
         ) -> Result<(), &'static str> {
             if depth > max_depth {
                 return Err("Layout nesting exceeds maximum depth");
@@ -382,9 +402,9 @@ impl Layout {
             return false;
         }
         let next = if d.is_positive() {
-            (*percent + 5).min(90)
+            percent.saturating_add(5).clamp(10, 90)
         } else {
-            (*percent - 5).max(10)
+            percent.saturating_sub(5).clamp(10, 90)
         };
         std::mem::replace(percent, next) != next
     }
@@ -475,5 +495,24 @@ mod tests {
         tree.split(1, 2, Axis::Columns);
         assert!(tree.fits_with_inset(area, (10., 20.), (10, 10), 12, 3));
         assert!(!tree.fits_with_inset(Rect::window(200, 80), (10., 20.), (10, 10), 12, 3));
+        assert_eq!(Rect::window(100, 100).geometry((0., 0.)).size(), (80, 80));
+        assert!(!Layout::Leaf(1).fits_with_inset(Rect::window(25, 25), (0., 0.), (10, 10), 12, 3));
+        assert!(!Layout::Leaf(1).fits_with_inset(Rect::window(0, 0), (10., 20.), (10, 10), 2, 1));
+
+        // Unvalidated deserialized percentages never underflow or overflow in `adjust`.
+        let mut low = Layout::Split {
+            axis: Axis::Columns,
+            percent: 3,
+            children: Box::new([Layout::Leaf(1), Layout::Leaf(2)]),
+        };
+        assert!(low.adjust(1, Direction::Left));
+        assert_eq!(low.validate(16).unwrap().len(), 2);
+        let mut high = Layout::Split {
+            axis: Axis::Columns,
+            percent: u32::MAX,
+            children: Box::new([Layout::Leaf(1), Layout::Leaf(2)]),
+        };
+        assert!(high.adjust(1, Direction::Right));
+        assert_eq!(high.validate(16).unwrap().len(), 2);
     }
 }
