@@ -1,8 +1,8 @@
 //! Common animation, repaint and PTY resize deadlines.
 use super::*;
 
-pub(super) struct Schedule {
-    pub(super) dirty: bool,
+pub(crate) struct Schedule {
+    pub(crate) dirty: bool,
     sync: bool,
     paint_at: Instant,
     animate_at: Option<Instant>,
@@ -12,7 +12,7 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
-    pub(super) fn new(initial: PtySize) -> Self {
+    pub(crate) fn new(initial: PtySize) -> Self {
         let now = Instant::now();
         Self {
             dirty: false,
@@ -33,7 +33,7 @@ impl Schedule {
         }
     }
 
-    pub(super) fn control(&mut self, shared: &Shared, command: Control) {
+    pub(crate) fn control(&mut self, shared: &Shared, command: Control) {
         match command {
             Control::Paint => self.dirty = true,
             Control::Process(info) => (shared.notify)(Event::Process(info)),
@@ -51,7 +51,7 @@ impl Schedule {
         }
     }
 
-    pub(super) fn take_resize(&mut self, now: Instant) -> Option<PtySize> {
+    pub(crate) fn take_resize(&mut self, now: Instant) -> Option<PtySize> {
         if now < self.resize_from {
             return None;
         }
@@ -61,7 +61,7 @@ impl Schedule {
     }
 
     /// None allows the evented driver to sleep until real I/O arrives.
-    pub(super) fn tick(&mut self, shared: &Shared) -> Option<Duration> {
+    pub(crate) fn tick(&mut self, shared: &Shared) -> Option<Duration> {
         let now = Instant::now();
         let animate = self.animate_at.is_some_and(|at| at <= now);
         if animate || ((self.dirty || self.sync) && self.paint_at <= now) {

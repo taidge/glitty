@@ -11,7 +11,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, Sender, SyncSender},
 };
-#[cfg(any(feature = "pty-portable", feature = "pty-alacritty"))]
 use std::thread;
 use std::time::{Duration, Instant};
 #[path = "model/activity.rs"]
@@ -59,7 +58,6 @@ use engine::Display;
 use frame::snapshot;
 pub use title::clean_title;
 
-#[cfg(any(test, feature = "pty-portable", feature = "pty-alacritty"))]
 const PAINT_INTERVAL: Duration = Duration::from_millis(16);
 const HISTORY: usize = Scrollback::MAX;
 
@@ -468,7 +466,9 @@ mod api;
 pub use api::*;
 pub mod foreground;
 pub mod profiles;
+pub mod transport;
 pub use foreground::Foreground;
+pub use transport::{Transport, TransportRead, TransportWaker, WakeSignal};
 mod headless;
 pub use headless::{InputModes, TerminalModel};
 
