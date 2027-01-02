@@ -468,7 +468,7 @@ pub mod foreground;
 pub mod profiles;
 pub mod transport;
 pub use foreground::Foreground;
-pub use transport::{Transport, TransportRead, TransportWaker};
+pub use transport::{Transport, TransportRead, TransportWaker, WakeSignal};
 mod headless;
 pub use headless::{InputModes, TerminalModel};
 

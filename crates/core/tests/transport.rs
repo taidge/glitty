@@ -1,6 +1,7 @@
 //! Contract tests for custom byte-stream transports without local PTY drivers.
 use glitty_core::{
-    ExitReason, Geometry, Search, Session, Transport, TransportRead, TransportWaker, paste,
+    ExitReason, Geometry, Search, Session, Transport, TransportRead, TransportWaker, WakeSignal,
+    paste,
 };
 use std::{
     collections::VecDeque,
@@ -130,7 +131,7 @@ impl Transport for MockTransport {
         Ok(())
     }
 
-    fn wait(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+    fn wait(&mut self, _signal: &WakeSignal, timeout: Option<Duration>) -> io::Result<()> {
         match timeout {
             Some(d) => {
                 let _ = self.wake_rx.recv_timeout(d);
@@ -342,6 +343,66 @@ fn transport_without_custom_waker_uses_internal_wakeup_channel() {
         let _ = rx.recv_timeout(Duration::from_millis(20));
         let _ = session.drain_changes();
     }
+    session
+        .close()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+}
+
+#[test]
+fn custom_waker_without_custom_wait_never_busy_spins_when_idle() {
+    struct WakerOnlyTransport {
+        reads: Arc<AtomicUsize>,
+        wakes: Arc<AtomicUsize>,
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+    impl Transport for WakerOnlyTransport {
+        fn waker(&self) -> Option<Arc<dyn TransportWaker>> {
+            let wakes = self.wakes.clone();
+            Some(Arc::new(move || {
+                wakes.fetch_add(1, Ordering::Relaxed);
+            }))
+        }
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<TransportRead> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            Ok(TransportRead::Bytes(0))
+        }
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.written.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        // Intentionally omit `wait(...)` to exercise the default bounded wait.
+    }
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let session = Session::transport(WakerOnlyTransport {
+        reads: reads.clone(),
+        wakes: wakes.clone(),
+        written: written.clone(),
+    })
+    .spawn()
+    .unwrap();
+
+    // Let any initial startup turn settle, then measure idle polls over 150 ms.
+    std::thread::sleep(Duration::from_millis(20));
+    reads.store(0, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(150));
+    let idle_reads = reads.load(Ordering::Acquire);
+    assert!(
+        idle_reads <= 30,
+        "idle transport busy-spun with {idle_reads} reads in 150 ms"
+    );
+
+    // Input still wakes the default wait immediately rather than stalling.
+    session.controller().write(b"immediate").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while written.lock().unwrap().as_slice() != b"immediate" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(wakes.load(Ordering::Relaxed) >= 1);
     session
         .close()
         .recv_timeout(Duration::from_secs(3))

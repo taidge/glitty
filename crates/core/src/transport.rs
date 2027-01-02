@@ -2,6 +2,8 @@
 //! (such as SSH channels, WSL relays, remote multiplexers and test pipes).
 use super::*;
 
+const IDLE_POLL_FALLBACK: Duration = Duration::from_millis(10);
+
 /// Wakes a blocked [`Transport::wait`] call when input, resize or close arrives.
 pub trait TransportWaker: Send + Sync {
     fn wake(&self);
@@ -10,6 +12,45 @@ pub trait TransportWaker: Send + Sync {
 impl<F: Fn() + Send + Sync> TransportWaker for F {
     fn wake(&self) {
         self();
+    }
+}
+
+/// Session-side wakeup receiver passed to [`Transport::wait`].
+///
+/// Triggered whenever input, protocol replies, resizes or close requests are
+/// queued, regardless of whether [`Transport::waker`] was overridden.
+pub struct WakeSignal(Receiver<()>);
+
+impl WakeSignal {
+    pub(crate) fn new(rx: Receiver<()>) -> Self {
+        Self(rx)
+    }
+
+    /// Block until woken by the session or until `timeout` elapses
+    /// (`None` blocks until the next session-side wake).
+    pub fn wait(&self, timeout: Option<Duration>) {
+        match timeout {
+            Some(d) if d.is_zero() => {}
+            Some(d) => {
+                let _ = self.0.recv_timeout(d);
+            }
+            None => {
+                let _ = self.0.recv();
+            }
+        }
+        self.drain();
+    }
+
+    /// Bounded wait for transports without an external socket/pipe poller:
+    /// sleeps up to `fallback` when `timeout` is `None`, preventing idle CPU
+    /// busy-spinning while still waking immediately on session input or close.
+    pub fn wait_bounded(&self, timeout: Option<Duration>, fallback: Duration) {
+        let cap = fallback.max(Duration::from_millis(1));
+        self.wait(Some(timeout.map_or(cap, |w| w.min(cap))));
+    }
+
+    pub(crate) fn drain(&self) {
+        while self.0.try_recv().is_ok() {}
     }
 }
 
@@ -55,12 +96,14 @@ pub trait Transport: Send + 'static {
         Ok(())
     }
 
-    /// Wait until I/O may be ready, [`Transport::waker`] fires, or `timeout`
-    /// elapses. Only called when [`Transport::waker`] returned `Some`.
-    fn wait(&mut self, timeout: Option<Duration>) -> io::Result<()> {
-        if let Some(duration) = timeout.filter(|d| !d.is_zero()) {
-            thread::sleep(duration.min(Duration::from_millis(16)));
-        }
+    /// Wait until I/O may be ready, [`Transport::waker`] or `signal` fires,
+    /// or `timeout` elapses.
+    ///
+    /// The default implementation blocks on `signal` with a 10 ms idle cap
+    /// when `timeout` is `None`, so overriding [`Transport::waker`] without
+    /// overriding `wait` never busy-spins when the session is idle.
+    fn wait(&mut self, signal: &WakeSignal, timeout: Option<Duration>) -> io::Result<()> {
+        signal.wait_bounded(timeout, IDLE_POLL_FALLBACK);
         Ok(())
     }
 
@@ -140,7 +183,7 @@ pub(crate) fn run(
     initial: Geometry,
     writes: Receiver<input::Input>,
     startup: &mut runtime::Startup,
-    fallback_rx: Option<&Receiver<()>>,
+    signal: &WakeSignal,
 ) -> io::Result<Option<i32>> {
     transport.open(initial)?;
     let mut schedule = runtime::Schedule::new(runtime::pty_size(initial));
@@ -235,28 +278,21 @@ pub(crate) fn run(
         }
 
         let retry_soon = write_state == WriteOutcome::Blocked || pending_resize.is_some();
-        if let Some(rx) = fallback_rx {
-            let cap = if retry_soon {
+        let timeout = if retry_soon {
+            let cap = if write_state == WriteOutcome::Blocked {
                 Duration::from_millis(4)
             } else {
-                Duration::from_millis(10)
+                IDLE_POLL_FALLBACK
             };
-            let timeout = wait.map_or(cap, |w| w.min(cap));
-            let _ = rx.recv_timeout(timeout);
-            while rx.try_recv().is_ok() {}
+            Some(wait.map_or(cap, |w| w.min(cap)))
         } else {
-            let timeout = if retry_soon {
-                Some(wait.map_or(Duration::from_millis(10), |w| {
-                    w.min(Duration::from_millis(10))
-                }))
-            } else {
-                wait
-            };
-            if let Err(e) = transport.wait(timeout)
-                && e.kind() != io::ErrorKind::Interrupted
-            {
-                return Err(e);
-            }
+            wait
+        };
+        if let Err(e) = transport.wait(signal, timeout)
+            && e.kind() != io::ErrorKind::Interrupted
+        {
+            return Err(e);
         }
+        signal.drain();
     }
 }

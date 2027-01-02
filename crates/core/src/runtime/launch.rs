@@ -340,16 +340,15 @@ pub(crate) fn launch_transport(
     let waiters = Arc::new(Mutex::new(Some(Vec::new())));
     let completion = Completion(waiters.clone());
 
-    let (waker, fallback_rx) = match transport.waker() {
-        Some(custom) => (Some(custom), None),
-        None => {
-            let (tx, rx) = mpsc::sync_channel(1);
-            let waker: Arc<dyn crate::transport::TransportWaker> = Arc::new(move || {
-                let _ = tx.try_send(());
-            });
-            (Some(waker), Some(rx))
+    let (wake_tx, wake_rx) = mpsc::sync_channel(1);
+    let signal = crate::transport::WakeSignal::new(wake_rx);
+    let custom_waker = transport.waker();
+    let waker: Arc<dyn crate::transport::TransportWaker> = Arc::new(move || {
+        let _ = wake_tx.try_send(());
+        if let Some(custom) = &custom_waker {
+            custom.wake();
         }
-    };
+    });
 
     let reason = Arc::new(Mutex::new(None));
     let (out, delivery) = mpsc::channel();
@@ -358,7 +357,7 @@ pub(crate) fn launch_transport(
         reason: reason.clone(),
         started: started.clone(),
         waiters,
-        waker,
+        waker: Some(waker),
         #[cfg(feature = "pty-alacritty")]
         poll: None,
     };
@@ -415,7 +414,7 @@ pub(crate) fn launch_transport(
                     geometry,
                     writes,
                     &mut startup,
-                    fallback_rx.as_ref(),
+                    &signal,
                 )
                 .map_err(|e| e.to_string())
             };
