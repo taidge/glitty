@@ -71,7 +71,7 @@ fn unsafe_char(c: char) -> bool {
 }
 
 impl CommandContext {
-    fn read(grid: &Grid<Cell>, base: usize, mark: &Mark) -> Option<Self> {
+    pub(crate) fn read(grid: &Grid<Cell>, base: usize, mark: &Mark) -> Option<Self> {
         let success = mark.exit? == 0;
         let start = (mark.executed?, mark.executed_col);
         let end = (mark.end?, mark.end_col);
