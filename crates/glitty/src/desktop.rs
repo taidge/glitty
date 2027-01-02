@@ -279,8 +279,14 @@ struct Desktop {
     clipboard: Option<arboard::Clipboard>,
     pending: Option<Pending>,
     notice: Option<(Instant, String)>,
-    link_drag: bool,
+    pointer_override: Option<PointerOverride>,
     dirty: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointerOverride {
+    Link,
+    BlockSelect,
 }
 
 fn needs_confirmation(s: &str) -> bool {
@@ -288,9 +294,13 @@ fn needs_confirmation(s: &str) -> bool {
 }
 
 fn validate_web_url(url: &str) -> std::result::Result<&str, &'static str> {
-    if !(url.starts_with("https://") || url.starts_with("http://"))
-        || url.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    let is_http = url
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        || url
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"));
+    if !is_http || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("Blocked non-HTTP(S) link");
     }
     Ok(url)
@@ -362,19 +372,52 @@ fn resolve_file_location(
     path: &Path,
     line: usize,
     column: usize,
-    base_dir: &Path,
+    base_dir: Option<&Path>,
 ) -> Option<String> {
+    let raw_bytes = path.to_string_lossy();
+    if matches!(raw_bytes.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..]) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        // Block UNC, VerbatimUNC and DeviceNS prefixes in terminal-supplied paths
+        // before calling `canonicalize` so untrusted output cannot trigger outbound
+        // SMB / WebDAV handshakes or block the UI thread.
+        if let Some(Component::Prefix(prefix)) = path.components().next()
+            && !matches!(prefix.kind(), Prefix::Disk(_))
+        {
+            return None;
+        }
+    }
     let candidate = if path.is_absolute() {
-        path.to_path_buf()
+        #[cfg(windows)]
+        if !matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        ) {
+            base_dir?.join(path)
+        } else {
+            path.to_path_buf()
+        }
+        #[cfg(not(windows))]
+        {
+            path.to_path_buf()
+        }
     } else {
-        base_dir.join(path)
+        base_dir?.join(path)
     };
     let canonical = std::fs::canonicalize(candidate).ok()?;
     let raw = canonical.to_string_lossy();
     #[cfg(windows)]
-    let display = match raw.strip_prefix(r"\\?\") {
-        Some(stripped) if stripped.as_bytes().get(1) == Some(&b':') => stripped.to_owned(),
-        _ => raw.into_owned(),
+    let display = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\")
+        && stripped.as_bytes().get(1) == Some(&b':')
+    {
+        stripped.to_owned()
+    } else {
+        raw.into_owned()
     };
     #[cfg(not(windows))]
     let display = raw.into_owned();
@@ -434,7 +477,7 @@ impl Desktop {
             clipboard: None,
             pending: None,
             notice: None,
-            link_drag: false,
+            pointer_override: None,
             dirty: true,
         })
     }
@@ -451,10 +494,15 @@ impl Desktop {
                 true
             }
             glitty_core::links::Target::File { path, line, column } => {
-                let base_dir = row_dir
-                    .or_else(|| self.pane().reported_dir.clone())
-                    .unwrap_or_else(|| self.pane().start_dir.clone());
-                let Some(location) = resolve_file_location(&path, line, column, &base_dir) else {
+                // Respect row-scoped Directory state: never resolve relative paths
+                // from remote SSH rows (`Unavailable`) against a local folder, and
+                // keep pre-OSC `Launch` rows anchored to `start_dir`.
+                let base_dir = match &row_dir {
+                    glitty_core::Directory::Local(dir) => Some(dir.as_ref().as_path()),
+                    glitty_core::Directory::Launch => Some(self.pane().start_dir.as_path()),
+                    glitty_core::Directory::Unavailable => None,
+                };
+                let Some(location) = resolve_file_location(&path, line, column, base_dir) else {
                     return false;
                 };
                 match self
@@ -1069,7 +1117,7 @@ impl Desktop {
             }
             Action::Focus(state) => {
                 if !state {
-                    self.link_drag = false;
+                    self.pointer_override = None;
                 }
                 self.current().focus(state);
             }
@@ -1092,50 +1140,82 @@ impl Desktop {
                 {
                     return false;
                 }
+                let xterm_button =
+                    button | (u8::from(shift) << 2) | (u8::from(alt) << 3) | (u8::from(ctrl) << 4);
                 if self.tab().focused != pane {
                     if wheel != 0 {
                         let p = &self.tab().panes[&pane];
                         if p.read_only {
                             p.session.scroll_history(wheel)
-                        } else if shift || !p.session.report_mouse(col, row, button, release, wheel)
+                        } else if shift
+                            || !p
+                                .session
+                                .report_mouse(col, row, xterm_button, release, wheel)
                         {
                             p.session.scroll(wheel);
                         }
                         return false;
                     }
                     if release || clicks == 0 {
-                        self.link_drag = false;
+                        self.pointer_override = None;
                         return false;
                     }
                     self.tabs[self.active].focus(pane);
                     self.notice = None;
                 }
-                if release {
-                    self.link_drag = false;
+                if wheel != 0 {
+                    if !shift
+                        && !self.pane().read_only
+                        && self
+                            .current()
+                            .report_mouse(col, row, xterm_button, release, wheel)
+                    {
+                        return false;
+                    }
+                    self.scroll(wheel);
+                    return false;
                 }
-                let session = self.current();
+                if release {
+                    if self.pointer_override.take().is_some() {
+                        return false;
+                    }
+                    let _ = !shift
+                        && !self.pane().read_only
+                        && self.current().report_mouse(col, row, xterm_button, true, 0);
+                    return false;
+                }
+                if button == 32 && clicks == 0 {
+                    match self.pointer_override {
+                        Some(PointerOverride::Link) => return false,
+                        Some(PointerOverride::BlockSelect) => {
+                            self.current().select_with(col, row, right, 0, true);
+                            return false;
+                        }
+                        None => {}
+                    }
+                } else if button == 0 && clicks >= 1 && ctrl && !alt {
+                    self.pointer_override = None;
+                    if self.try_activate_link(col, row) {
+                        self.pointer_override = Some(PointerOverride::Link);
+                        return false;
+                    }
+                } else if button == 0 && clicks == 1 && alt && !ctrl {
+                    self.pointer_override = Some(PointerOverride::BlockSelect);
+                    self.current().select_with(col, row, right, 1, true);
+                    return false;
+                } else if clicks > 0 {
+                    self.pointer_override = None;
+                }
                 if !shift
                     && !self.pane().read_only
-                    && session.report_mouse(col, row, button, release, wheel)
+                    && self
+                        .current()
+                        .report_mouse(col, row, xterm_button, false, 0)
                 {
                     return false;
                 }
-                if wheel != 0 {
-                    self.scroll(wheel)
-                } else if !release && button == 32 && clicks == 0 && self.link_drag {
-                    return false;
-                } else if !release && button == 0 && clicks == 1 && ctrl && !alt {
-                    self.link_drag = false;
-                    if self.try_activate_link(col, row) {
-                        self.link_drag = true;
-                    } else {
-                        self.current().select_with(col, row, right, clicks, false);
-                    }
-                } else if !release && matches!(button, 0 | 32) {
-                    if clicks > 0 {
-                        self.link_drag = false;
-                    }
-                    self.current().select_with(col, row, right, clicks, alt);
+                if matches!(button, 0 | 32) {
+                    self.current().select_with(col, row, right, clicks, false);
                 }
             }
             Action::Copy => match self.current().selected().filter(|s| !s.is_empty()) {
@@ -1996,7 +2076,8 @@ fn paste_guard_detects_control_and_size_boundaries() {
 #[test]
 fn link_helpers_enforce_http_schemes_and_existing_local_files() {
     assert!(validate_web_url("https://example.com/docs?q=1#top").is_ok());
-    assert!(validate_web_url("http://localhost:8080/").is_ok());
+    assert!(validate_web_url("HTTPS://EXAMPLE.COM/DOCS").is_ok());
+    assert!(validate_web_url("HTTP://localhost:8080/").is_ok());
     for blocked in [
         "file:///C:/Windows/System32/calc.exe",
         "javascript:alert(1)",
@@ -2009,13 +2090,27 @@ fn link_helpers_enforce_http_schemes_and_existing_local_files() {
     }
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let plain = resolve_file_location(Path::new("Cargo.toml"), 1, 1, root).unwrap();
+    let plain = resolve_file_location(Path::new("Cargo.toml"), 1, 1, Some(root)).unwrap();
     assert!(plain.ends_with("Cargo.toml") && !plain.starts_with(r"\\?\") && !plain.ends_with(":1"));
-    let line_only = resolve_file_location(Path::new("Cargo.toml"), 14, 1, root).unwrap();
+    let line_only = resolve_file_location(Path::new("Cargo.toml"), 14, 1, Some(root)).unwrap();
     assert!(line_only.ends_with("Cargo.toml:14"));
-    let line_col = resolve_file_location(Path::new("Cargo.toml"), 14, 7, root).unwrap();
+    let line_col = resolve_file_location(Path::new("Cargo.toml"), 14, 7, Some(root)).unwrap();
     assert!(line_col.ends_with("Cargo.toml:14:7"));
-    assert!(resolve_file_location(Path::new("origin/main"), 1, 1, root).is_none());
+    assert!(resolve_file_location(Path::new("origin/main"), 1, 1, Some(root)).is_none());
+    // Remote / unavailable directory must never resolve relative paths locally.
+    assert!(resolve_file_location(Path::new("Cargo.toml"), 14, 7, None).is_none());
+    // Mixed-slash UNC and device prefixes must be blocked before canonicalize.
+    for unc in [
+        r"\\192.0.2.1\share\Cargo.toml",
+        r"/\192.0.2.1\share\Cargo.toml",
+        r"\/192.0.2.1/share/Cargo.toml",
+        r"\\.\pipe\glitty",
+    ] {
+        assert!(
+            resolve_file_location(Path::new(unc), 1, 1, Some(root)).is_none(),
+            "{unc}"
+        );
+    }
 }
 
 #[cfg(test)]

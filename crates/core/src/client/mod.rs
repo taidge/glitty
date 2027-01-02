@@ -520,27 +520,32 @@ impl Session {
         }
     }
     /// Resolve a validated HTTP(S) URL or `file:line:col` link at viewport-local
-    /// `(col, row)` together with that row's tracked local working directory,
-    /// without cloning retained scrollback.
+    /// `(col, row)` together with the row's exact [`crate::Directory`] state
+    /// (`Local`, `Launch`, or `Unavailable`), without cloning retained scrollback.
     pub fn link_at_viewport(
         &self,
         col: usize,
         row: usize,
-    ) -> Option<(crate::links::Link, Option<PathBuf>)> {
-        let (line, view, dir) = {
+    ) -> Option<(crate::links::Link, crate::Directory)> {
+        let (line, view) = {
             let state = self.model();
             link_candidate(&state, col, row)?
         };
         let link = line.resolve()?;
         let state = self.model();
-        crate::buffer::matches_view(
+        if !crate::buffer::matches_view(
             state.term.grid(),
             *state.term.mode(),
             state.base(),
             state.revision,
             view,
-        )
-        .then_some((link, dir))
+        ) {
+            return None;
+        }
+        let dir = state
+            .directory_at(link.hit.start.0)
+            .unwrap_or(crate::Directory::Unavailable);
+        Some((link, dir))
     }
     pub fn selected(&self) -> Option<String> {
         self.model().selection_to_string()
@@ -551,11 +556,7 @@ fn link_candidate(
     state: &Display,
     col: usize,
     row: usize,
-) -> Option<(
-    crate::buffer::LogicalLine,
-    crate::links::View,
-    Option<PathBuf>,
-)> {
+) -> Option<(crate::buffer::LogicalLine, crate::links::View)> {
     let grid = state.term.grid();
     let rows = grid.screen_lines();
     let cols = grid.columns();
@@ -583,11 +584,7 @@ fn link_candidate(
         view,
         (abs_row, col),
     )?;
-    let dir = match state.directory_at(abs_row) {
-        Some(crate::Directory::Local(path)) => Some(path.as_ref().clone()),
-        _ => None,
-    };
-    Some((line, view, dir))
+    Some((line, view))
 }
 
 #[cfg(test)]
@@ -674,21 +671,36 @@ mod tests {
         d.selection = Some(block);
         assert_eq!(d.selection_to_string().as_deref(), Some("11\n22"));
 
-        // Viewport link lookup resolves both HTTP(S) URLs and soft-wrapped file:line:col targets.
-        let (web_line, _, _) = link_candidate(&d, 4, 1).unwrap();
+        // Viewport link lookup resolves both HTTP(S) URLs and soft-wrapped file:line:col targets,
+        // while mixed-slash UNC paths are rejected and row Directory states stay distinct.
+        let (web_line, _) = link_candidate(&d, 4, 1).unwrap();
         assert_eq!(
             web_line.resolve().unwrap().target,
             crate::links::Target::Web("https://example.com/docs".into())
         );
-        let (file_line, _, _) = link_candidate(&d, 4, 2).unwrap();
+        let (file_line, _) = link_candidate(&d, 4, 2).unwrap();
+        let file_link = file_line.resolve().unwrap();
         assert_eq!(
-            file_line.resolve().unwrap().target,
+            file_link.target,
             crate::links::Target::File {
                 path: PathBuf::from("src/lib.rs"),
                 line: 19,
                 column: 4,
             }
         );
+        assert_eq!(
+            d.directory_at(file_link.hit.start.0),
+            Some(crate::Directory::Launch)
+        );
+        d.process(b"\r\n\x1b]7;file://prod-host/srv/app\x07Cargo.toml:9");
+        let (remote_line, _) = link_candidate(&d, 2, 2).unwrap();
+        let remote_link = remote_line.resolve().unwrap();
+        assert_eq!(
+            d.directory_at(remote_link.hit.start.0),
+            Some(crate::Directory::Unavailable)
+        );
+        assert!(crate::links::parse(r"/\192.0.2.1\share\main.rs:10:1", 4).is_none());
+        assert!(crate::links::parse(r"\/server/share/main.rs:10", 4).is_none());
         assert!(link_candidate(&d, 99, 2).is_none());
     }
 }

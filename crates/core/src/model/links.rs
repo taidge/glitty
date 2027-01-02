@@ -183,8 +183,7 @@ fn file_link(line: &str, byte: usize, pattern: &Regex) -> Option<(Range<usize>, 
             || path.trim().is_empty()
             || path == "."
             || path == ".."
-            || path.starts_with("//")
-            || path.starts_with(r"\\")
+            || matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
             || path.chars().any(char::is_control)
         {
             return None;
