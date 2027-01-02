@@ -1539,6 +1539,7 @@ dependencies = [
  "portable-pty",
  "regex",
  "regex-syntax",
+ "serde",
  "serde_json",
  "tempfile",
  "unicode-segmentation",

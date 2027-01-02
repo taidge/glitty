@@ -25,6 +25,7 @@ polling = { workspace = true, optional = true }
 portable-pty = { workspace = true, optional = true }
 regex.workspace = true
 regex-syntax.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile = { workspace = true, optional = true }
 unicode-segmentation.workspace = true

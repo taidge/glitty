@@ -465,6 +465,7 @@ struct PtySize {
 mod api;
 pub use api::*;
 pub mod foreground;
+pub mod layout;
 pub mod profiles;
 pub mod transport;
 pub use foreground::Foreground;
