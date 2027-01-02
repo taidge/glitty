@@ -1,9 +1,11 @@
 use super::{CellPaint, grid, project_with, rows, run_layer};
 use crate::{
-    Controller, CursorShape, Frame, Geometry, Point, Run, mouse,
+    Controller, CursorShape, Frame, Geometry, Point, Run,
+    client::screen::Paint,
+    mouse,
     theme::{Palette, Rgb},
 };
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::{term::cell::Flags, vte::ansi::Rgb as AnsiRgb};
 use glory::{
     prelude::*,
     render::{Action, EventKind, NodeId, PlotPointerPhase, Rect},
@@ -13,7 +15,21 @@ use std::{
     cell::{Cell, RefCell},
     io,
     rc::Rc,
+    sync::Arc,
 };
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+type Decorator = Box<dyn FnMut(Point, &mut CellPaint)>;
+type KeyFilter = Box<dyn FnMut(KeyInput<'_>) -> bool>;
+
+/// Logical key event inspected by a host shortcut filter before PTY encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyInput<'a> {
+    pub key: &'a str,
+    pub modifiers: mouse::Modifiers,
+    pub event: u8,
+}
 
 /// One UI-thread handle per pane. Clones refer to the same surface. Dropping
 /// a pane never closes a session; the host retains sole ownership of its PTY.
@@ -25,9 +41,16 @@ struct State {
     geometry: Cell<Geometry>,
     focused: Cell<bool>,
     palette: Cell<Palette>,
+    effective_palette: Cell<Palette>,
     cursor: Cell<Option<(usize, usize, usize)>>,
     mounted: Cell<Option<Mounted>>,
     pending: RefCell<Option<Surface>>,
+    readonly_frame: RefCell<Option<Arc<Frame>>>,
+    decorator: RefCell<Option<Decorator>>,
+    decorator_gen: Cell<u64>,
+    key_interceptor: RefCell<Option<KeyFilter>>,
+    interceptor_gen: Cell<u64>,
+    preedit: RefCell<String>,
     error: RefCell<Option<io::Error>>,
 }
 
@@ -36,6 +59,7 @@ struct Mounted {
     node: Cage<Option<NodeId>>,
     canvas: Cage<(Geometry, Rgb)>,
     runs: Cage<Vec<Run>>,
+    preedit: Cage<Vec<Run>>,
     strokes: Cage<Vec<Stroke>>,
 }
 
@@ -137,7 +161,7 @@ impl TerminalView {
             ));
         }
         if let Some(frame) = frame {
-            view.present(&frame);
+            view.present_shared(&frame);
         }
         view
     }
@@ -148,16 +172,87 @@ impl TerminalView {
     }
 
     fn create(controller: Option<Controller>) -> Self {
+        let palette = Palette::default();
         Self(Rc::new(State {
             controller,
             geometry: Cell::new(Geometry::new(80, 24, 8., 20.)),
             focused: Cell::new(false),
-            palette: Cell::new(Palette::default()),
+            palette: Cell::new(palette),
+            effective_palette: Cell::new(palette),
             cursor: Cell::new(None),
             mounted: Cell::new(None),
             pending: RefCell::new(None),
+            readonly_frame: RefCell::new(None),
+            decorator: RefCell::new(None),
+            decorator_gen: Cell::new(0),
+            key_interceptor: RefCell::new(None),
+            interceptor_gen: Cell::new(0),
+            preedit: RefCell::new(String::new()),
             error: RefCell::new(None),
         }))
+    }
+
+    fn preedit_runs(&self, palette: Palette) -> Vec<Run> {
+        let raw = self.0.preedit.borrow();
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        let Some((col, row, _)) = self.0.cursor.get() else {
+            return Vec::new();
+        };
+        let geometry = self.geometry();
+        let (cols, rows) = geometry.size();
+        if row >= usize::from(rows) || col >= usize::from(cols) {
+            return Vec::new();
+        }
+        let max_cells = usize::from(cols) - col;
+        let mut text = String::new();
+        let mut used = 0usize;
+        for g in raw.graphemes(true) {
+            if g.chars().any(char::is_control) {
+                continue;
+            }
+            let w = g.width();
+            if w == 0 && used == 0 {
+                continue;
+            }
+            if used + w > max_cells {
+                break;
+            }
+            text.push_str(g);
+            used += w;
+        }
+        if used == 0 {
+            return Vec::new();
+        }
+        let to_rgb = |[r, g, b]: Rgb| AnsiRgb { r, g, b };
+        vec![Run {
+            row,
+            col,
+            cells: used,
+            text,
+            geometry,
+            paint: Paint {
+                fg: to_rgb(palette.foreground),
+                bg: to_rgb(palette.background),
+                default_bg: false,
+                flags: Flags::UNDERLINE,
+                cursor: CursorShape::Hidden,
+                hint: false,
+            },
+        }]
+    }
+
+    fn combined_strokes(runs: &[Run], preedit: &[Run], cursor: Rgb) -> Vec<Stroke> {
+        let mut strokes = rules(runs, cursor);
+        if !preedit.is_empty() {
+            for s in rules(preedit, cursor) {
+                if !strokes.contains(&s) {
+                    strokes.push(s);
+                }
+            }
+        }
+        strokes
     }
 
     /// The host can append its own overlay widgets with `.fill(...)`.
@@ -173,11 +268,14 @@ impl TerminalView {
                 palette: self.0.palette.get(),
                 runs: Vec::new(),
             });
+        let preedit = self.preedit_runs(surface.palette);
+        let strokes = Self::combined_strokes(&surface.runs, &preedit, surface.palette.cursor);
         let mounted = Mounted {
             node: scope.cage(None),
             canvas: scope.cage((self.geometry(), surface.palette.background)),
-            strokes: scope.cage(rules(&surface.runs, surface.palette.cursor)),
+            strokes: scope.cage(strokes),
             runs: scope.cage(surface.runs),
+            preedit: scope.cage(preedit),
         };
         self.0.mounted.set(Some(mounted));
         let measured = self.clone();
@@ -189,6 +287,7 @@ impl TerminalView {
             move |width, height| measured.record(measured.measure(width, height)),
             (
                 run_layer(mounted.runs.into(), true),
+                run_layer(mounted.preedit.into(), true),
                 rows(mounted.strokes, Stroke::widget),
             ),
         )
@@ -251,27 +350,144 @@ impl TerminalView {
 
     /// Called on the UI thread after a coalesced wake. No scrollback copy.
     pub fn refresh(&self) -> bool {
-        let Some(frame) = self
+        if let Some(frame) = self
             .0
             .controller
             .as_ref()
             .and_then(Controller::snapshot_frame)
+        {
+            self.project_frame(&frame);
+            return true;
+        }
+        let cached = self.0.readonly_frame.borrow().clone();
+        if let Some(frame) = cached {
+            self.project_frame(&frame);
+            return true;
+        }
+        false
+    }
+
+    /// Install a persistent cell decorator (for selection, search matches or
+    /// diagnostics) preserved across `refresh`, `focus`, `scroll` and `resize`.
+    pub fn set_decorator(&self, decorate: impl FnMut(Point, &mut CellPaint) + 'static) {
+        self.0
+            .decorator_gen
+            .set(self.0.decorator_gen.get().wrapping_add(1));
+        self.0.decorator.replace(Some(Box::new(decorate)));
+        self.refresh();
+    }
+
+    pub fn clear_decorator(&self) {
+        let had = self.0.decorator.borrow().is_some();
+        self.0
+            .decorator_gen
+            .set(self.0.decorator_gen.get().wrapping_add(1));
+        self.0.decorator.replace(None);
+        if had {
+            self.refresh();
+        }
+    }
+
+    /// Intercept logical keys before terminal encoding. Returning `true`
+    /// marks the key as handled by a host shortcut.
+    pub fn set_key_interceptor(&self, filter: impl FnMut(KeyInput<'_>) -> bool + 'static) {
+        self.0
+            .interceptor_gen
+            .set(self.0.interceptor_gen.get().wrapping_add(1));
+        self.0.key_interceptor.replace(Some(Box::new(filter)));
+    }
+
+    pub fn clear_key_interceptor(&self) {
+        self.0
+            .interceptor_gen
+            .set(self.0.interceptor_gen.get().wrapping_add(1));
+        self.0.key_interceptor.replace(None);
+    }
+
+    /// Show or clear inline IME composition text anchored at the live cursor
+    /// without mutating the underlying terminal buffer.
+    pub fn set_preedit(&self, text: &str) {
+        {
+            let mut current = self.0.preedit.borrow_mut();
+            if current.as_str() == text {
+                return;
+            }
+            current.clear();
+            current.push_str(text);
+        }
+        self.sync_preedit();
+    }
+
+    pub fn preedit(&self) -> String {
+        self.0.preedit.borrow().clone()
+    }
+
+    fn sync_preedit(&self) {
+        let Some(mounted) = self
+            .0
+            .mounted
+            .get()
+            .filter(|m| m.runs.try_with_untracked(|_| ()).is_ok())
         else {
-            return false;
+            return;
         };
-        self.present(&frame);
-        true
+        let palette = self.0.effective_palette.get();
+        let preedit = self.preedit_runs(palette);
+        let strokes = mounted
+            .runs
+            .with_untracked(|runs| Self::combined_strokes(runs, &preedit, palette.cursor));
+        if mounted.preedit.with_untracked(|old| *old != preedit) {
+            mounted.preedit.revise(|value| *value = preedit);
+        }
+        if mounted.strokes.with_untracked(|old| *old != strokes) {
+            mounted.strokes.revise(|value| *value = strokes);
+        }
     }
 
     /// Applied on the next presentation. Snapshot OSC overrides still win.
     pub fn set_palette(&self, palette: Palette) {
         self.0.palette.set(palette);
+        if self.0.mounted.get().is_none() && self.0.pending.borrow().is_none() {
+            self.0.effective_palette.set(palette);
+        }
+    }
+
+    /// Present an `Arc<Frame>` without cloning `Frame` on read-only views.
+    pub fn present_shared(&self, frame: &Arc<Frame>) {
+        if self.0.controller.is_none() {
+            self.0.readonly_frame.replace(Some(frame.clone()));
+        }
+        self.project_frame(frame);
     }
 
     pub fn present(&self, frame: &Frame) {
+        // Live views pull `Arc<Frame>` directly from `Controller::snapshot_frame`
+        // on `refresh()`, avoiding deep `Frame` clones on 120 Hz repaints.
+        if self.0.controller.is_none() {
+            self.0.readonly_frame.replace(Some(Arc::new(frame.clone())));
+        }
+        self.project_frame(frame);
+    }
+
+    fn project_frame(&self, frame: &Frame) {
         let palette = self.0.palette.get();
-        let runs =
-            super::projection::plain_runs(frame, self.geometry(), palette, self.0.focused.get());
+        let generation = self.0.decorator_gen.get();
+        let taken = self.0.decorator.borrow_mut().take();
+        let runs = if let Some(mut decorate) = taken {
+            let out = project_with(
+                frame,
+                self.geometry(),
+                palette,
+                self.0.focused.get(),
+                |p, c| decorate(p, c),
+            );
+            if self.0.decorator_gen.get() == generation {
+                self.0.decorator.replace(Some(decorate));
+            }
+            out
+        } else {
+            super::projection::plain_runs(frame, self.geometry(), palette, self.0.focused.get())
+        };
         self.publish(Surface {
             palette: frame.overrides.apply(palette),
             runs,
@@ -279,6 +495,9 @@ impl TerminalView {
     }
 
     pub fn present_with(&self, frame: &Frame, decorate: impl FnMut(Point, &mut CellPaint)) {
+        // One-shot custom projections own their runs: clear any cached read-only
+        // frame so `focus` and `set_geometry` preserve these decorations in place.
+        self.0.readonly_frame.replace(None);
         let palette = self.0.palette.get();
         let runs = project_with(
             frame,
@@ -294,6 +513,7 @@ impl TerminalView {
     }
 
     pub fn present_runs(&self, mut runs: Vec<Run>) {
+        self.0.readonly_frame.replace(None);
         for run in &mut runs {
             run.geometry = self.geometry();
         }
@@ -304,6 +524,7 @@ impl TerminalView {
     }
 
     fn publish(&self, surface: Surface) {
+        self.0.effective_palette.set(surface.palette);
         self.0.cursor.set(
             surface
                 .runs
@@ -324,7 +545,11 @@ impl TerminalView {
         if mounted.canvas.get_untracked() != canvas {
             mounted.canvas.revise(|value| *value = canvas);
         }
-        let strokes = rules(&surface.runs, surface.palette.cursor);
+        let preedit = self.preedit_runs(surface.palette);
+        let strokes = Self::combined_strokes(&surface.runs, &preedit, surface.palette.cursor);
+        if mounted.preedit.with_untracked(|old| *old != preedit) {
+            mounted.preedit.revise(|value| *value = preedit);
+        }
         if mounted.strokes.with_untracked(|old| *old != strokes) {
             mounted.strokes.revise(|value| *value = strokes);
         }
@@ -366,12 +591,7 @@ impl TerminalView {
                         r.geometry = geometry;
                     }
                 });
-                if let Ok(lines) = mounted
-                    .runs
-                    .try_with_untracked(|runs| rules(runs, self.0.palette.get().cursor))
-                {
-                    let _ = mounted.strokes.try_revise(|v| *v = lines);
-                }
+                self.sync_preedit();
             }
             if let Some(surface) = self.0.pending.borrow_mut().as_mut() {
                 for r in &mut surface.runs {
@@ -427,8 +647,27 @@ impl TerminalView {
     }
 
     /// Forward an unconsumed logical key. Event kinds are press (1), repeat
-    /// (2) and release (3). Do not also commit the same printable key.
+    /// (2) and release (3). Keys are ignored while IME preedit is active or
+    /// when consumed by [`TerminalView::set_key_interceptor`].
     pub fn key(&self, key: &str, modifiers: mouse::Modifiers, event: u8) -> io::Result<()> {
+        if !self.0.preedit.borrow().is_empty() {
+            return Ok(());
+        }
+        let generation = self.0.interceptor_gen.get();
+        let taken = self.0.key_interceptor.borrow_mut().take();
+        if let Some(mut filter) = taken {
+            let consumed = filter(KeyInput {
+                key,
+                modifiers,
+                event,
+            });
+            if self.0.interceptor_gen.get() == generation {
+                self.0.key_interceptor.replace(Some(filter));
+            }
+            if consumed {
+                return Ok(());
+            }
+        }
         self.controller()?.key(
             key,
             modifiers.control,
@@ -438,8 +677,14 @@ impl TerminalView {
         )
     }
 
-    /// Send only committed text. Preedit remains owned by the host IME.
+    /// Send only committed text and clear any active inline IME preedit.
     pub fn commit(&self, text: &str) -> io::Result<()> {
+        if !self.0.preedit.borrow().is_empty() {
+            self.set_preedit("");
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
         self.controller()?.write(text.as_bytes())
     }
 
@@ -478,5 +723,24 @@ impl TerminalView {
     /// Errors from asynchronous Glory focus, pointer or layout callbacks.
     pub fn take_error(&self) -> Option<io::Error> {
         self.0.error.take()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_retained_frame(&self) -> bool {
+        self.0.readonly_frame.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn rendered_runs(&self) -> Vec<Run> {
+        if let Some(mounted) = self.0.mounted.get()
+            && let Ok(runs) = mounted.runs.try_with_untracked(Clone::clone)
+        {
+            return runs;
+        }
+        self.0
+            .pending
+            .borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.runs.clone())
     }
 }

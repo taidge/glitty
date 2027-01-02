@@ -119,3 +119,106 @@ fn changing_the_host_arc_keeps_the_existing_viewport_mountable() {
     host.settle(16).unwrap();
     assert_eq!(visible_text(&runs.get_untracked()).trim_end(), "新");
 }
+
+#[test]
+fn persistent_decorator_ime_preedit_and_key_interceptor_cooperate_across_refreshes() {
+    use crate::mouse::Modifiers;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let host = App::memory();
+    let pane = TerminalView::read_only();
+    pane.set_geometry(Geometry::new(8, 3, 8., 16.)).unwrap();
+    let mut frame = parse("ab");
+    frame.cursor_style.shape = GridCursorShape::Line;
+    pane.present(&frame);
+    host.mount(pane.widget(host.scope())).unwrap();
+    host.settle(16).unwrap();
+
+    // Persistent decorator survives focus and geometry refreshes.
+    let decorated_visits = Rc::new(Cell::new(0usize));
+    let counter = decorated_visits.clone();
+    pane.set_decorator(move |(row, col), paint| {
+        if row == 0 && col == 0 {
+            counter.set(counter.get() + 1);
+            paint.background = Some([11, 22, 33]);
+        }
+    });
+    let after_install = decorated_visits.get();
+    assert!(after_install > 0);
+    pane.focus(true).unwrap();
+    pane.set_geometry(Geometry::new(6, 3, 8., 16.)).unwrap();
+    assert!(decorated_visits.get() > after_install);
+    pane.clear_decorator();
+
+    // Active IME preedit clamps to remaining columns and blocks raw key forwarding.
+    pane.set_preedit("你好世界");
+    assert_eq!(pane.preedit(), "你好世界");
+    host.settle(16).unwrap();
+    // Read-only pane would return NotConnected if key() were not suppressed by preedit.
+    assert!(pane.key("a", Modifiers::default(), 1).is_ok());
+
+    // Committing clears preedit before touching the controller.
+    assert!(pane.commit("你").is_err());
+    assert!(pane.preedit().is_empty());
+
+    // Host shortcut interceptor consumes matching chords and lets others pass through.
+    let intercepted = Rc::new(Cell::new(0usize));
+    let seen = intercepted.clone();
+    pane.set_key_interceptor(move |input| {
+        if input.modifiers.control && input.modifiers.shift && input.key == "C" {
+            seen.set(seen.get() + 1);
+            true
+        } else {
+            false
+        }
+    });
+    let ctrl_shift = Modifiers {
+        control: true,
+        shift: true,
+        alt: false,
+    };
+    assert!(pane.key("C", ctrl_shift, 1).is_ok());
+    assert_eq!(intercepted.get(), 1);
+    assert!(pane.key("x", Modifiers::default(), 1).is_err());
+    pane.clear_key_interceptor();
+    assert!(pane.key("C", ctrl_shift, 1).is_err());
+
+    // Re-entrantly clearing or mutating hooks inside a callback never panics.
+    let reentrant = pane.clone();
+    pane.set_key_interceptor(move |input| {
+        if input.key == "Escape" {
+            reentrant.clear_key_interceptor();
+            reentrant.set_preedit("");
+            return true;
+        }
+        false
+    });
+    assert!(pane.key("Escape", Modifiers::default(), 1).is_ok());
+    assert!(pane.key("Escape", Modifiers::default(), 1).is_err());
+}
+
+#[test]
+fn read_only_present_with_preserves_one_shot_highlights_across_focus_and_resize() {
+    let host = App::memory();
+    let pane = TerminalView::read_only();
+    pane.set_geometry(Geometry::new(12, 2, 8., 16.)).unwrap();
+    let frame = parse("hello");
+    pane.present_with(&frame, |(row, col), paint| {
+        if row == 0 && col < 2 {
+            paint.background = Some([77, 88, 99]);
+        }
+    });
+    assert!(!pane.has_retained_frame());
+    host.mount(pane.widget(host.scope())).unwrap();
+    host.settle(16).unwrap();
+
+    pane.focus(true).unwrap();
+    pane.set_geometry(Geometry::new(10, 2, 9., 18.)).unwrap();
+    host.settle(16).unwrap();
+
+    let runs = pane.rendered_runs();
+    assert_eq!(runs[0].text, "he");
+    assert_eq!(runs[0].background(), Some([77, 88, 99]));
+    assert_eq!(runs[0].geometry, Geometry::new(10, 2, 9., 18.));
+}
