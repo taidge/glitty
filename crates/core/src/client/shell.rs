@@ -1,6 +1,9 @@
 //! Glitty's prompt navigation over the shared OSC 7/133/633 model.
 use super::Session;
-use crate::{Directory, Display, marks::Mark};
+use crate::{
+    Directory, Display,
+    marks::{CommandOutputError, Mark},
+};
 use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line, Point, Side},
@@ -91,6 +94,55 @@ fn status(display: &Display) -> Option<i32> {
     display.last_command_status
 }
 
+fn mark_output(display: &Display, mark: &Mark) -> Result<String, CommandOutputError> {
+    let Some(executed_row) = mark.executed else {
+        return Err(if mark.end.is_some() {
+            CommandOutputError::EmptyOutput
+        } else {
+            CommandOutputError::NoMarkedCommand
+        });
+    };
+    let Some(end_row) = mark.end else {
+        return Err(CommandOutputError::CommandRunning);
+    };
+    crate::history::grid_output_text(
+        display.grid(),
+        display.base(),
+        (executed_row, mark.executed_col),
+        (end_row, mark.end_col),
+    )
+    .ok_or(CommandOutputError::EmptyOutput)
+}
+
+fn last_output(display: &Display) -> Result<String, CommandOutputError> {
+    if display.mode().contains(TermMode::ALT_SCREEN) {
+        return Err(CommandOutputError::AlternateScreen);
+    }
+    let mark = display
+        .marks
+        .latest_executed()
+        .ok_or(CommandOutputError::NoMarkedCommand)?;
+    mark_output(display, mark)
+}
+
+fn navigated_output(display: &Display) -> Result<String, CommandOutputError> {
+    if display.mode().contains(TermMode::ALT_SCREEN) {
+        return Err(CommandOutputError::AlternateScreen);
+    }
+    let origin = display.base() + display.history_size();
+    let top = origin - display.grid().display_offset();
+    let row = display
+        .navigated
+        .filter(|&row| row.min(origin) == top)
+        .ok_or(CommandOutputError::NoNavigatedPrompt)?;
+    let mark = display
+        .marks
+        .at_or_before(row)
+        .filter(|m| m.row == row)
+        .ok_or(CommandOutputError::NoNavigatedPrompt)?;
+    mark_output(display, mark)
+}
+
 impl Session {
     pub fn directory(&self) -> Option<PathBuf> {
         directory(self.model().directory())
@@ -111,6 +163,16 @@ impl Session {
         }
         self.terminal.shared.replace_frame(&display);
         true
+    }
+    /// Extract the output of the most recently executed OSC 133 / 633 command
+    /// block without falling back to older commands when empty or still running.
+    pub fn last_command_output(&self) -> Result<String, CommandOutputError> {
+        last_output(&self.model())
+    }
+    /// Extract the output of the prompt block explicitly selected via
+    /// [`Session::prompt`]. Manual scrolling never implicitly selects a block.
+    pub fn navigated_command_output(&self) -> Result<String, CommandOutputError> {
+        navigated_output(&self.model())
     }
 }
 
@@ -182,5 +244,91 @@ mod tests {
         assert!(navigate(&mut display, true));
         assert_eq!(display.selection_to_string().as_deref(), Some("echo"));
         assert_eq!(status(&display), Some(3));
+    }
+
+    #[test]
+    fn command_output_separates_last_vs_navigated_and_never_leaks_older_blocks() {
+        let mut display = fixture(100);
+        assert_eq!(
+            last_output(&display),
+            Err(CommandOutputError::NoMarkedCommand)
+        );
+        assert_eq!(
+            navigated_output(&display),
+            Err(CommandOutputError::NoNavigatedPrompt)
+        );
+
+        // Command 1 produces sensitive output; Command 2 finishes with empty output.
+        display.process(
+            concat!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07cat token\x1b]133;C\x07\r\n",
+                "secret-one\r\nsecret-two\r\n\x1b]133;D;0\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07echo latest\x1b]133;C\x07\r\n",
+                "fresh-value\r\n\x1b]133;D;0\x07",
+                "\x1b]133;A\x07$ "
+            )
+            .as_bytes(),
+        );
+        assert_eq!(last_output(&display).as_deref(), Ok("fresh-value"));
+        assert_eq!(
+            navigated_output(&display),
+            Err(CommandOutputError::NoNavigatedPrompt)
+        );
+
+        // Manual scroll landing `top` directly on Command 1's prompt row (0)
+        // must NOT count as prompt navigation and must NOT change last_output.
+        display.move_view(100);
+        assert_eq!(
+            display.base() + display.history_size() - display.grid().display_offset(),
+            0
+        );
+        assert_eq!(
+            navigated_output(&display),
+            Err(CommandOutputError::NoNavigatedPrompt)
+        );
+        assert_eq!(last_output(&display).as_deref(), Ok("fresh-value"));
+        display.move_view(-100);
+
+        // Explicit prompt navigation selects Command 2, then Command 1;
+        // manual scrolling away invalidates navigated_output.
+        assert!(navigate(&mut display, true));
+        assert_eq!(navigated_output(&display).as_deref(), Ok("fresh-value"));
+        assert!(navigate(&mut display, true));
+        assert_eq!(
+            navigated_output(&display).as_deref(),
+            Ok("secret-one\nsecret-two")
+        );
+        assert_eq!(last_output(&display).as_deref(), Ok("fresh-value"));
+        display.move_view(-1);
+        assert_eq!(
+            navigated_output(&display),
+            Err(CommandOutputError::NoNavigatedPrompt)
+        );
+        display.move_view(-100);
+        display.navigated = None;
+
+        // Command 3 completes with NO output: last_output must report EmptyOutput
+        // and never fall back to copying Command 2 or Command 1.
+        display.process(b"true\x1b]133;C\x07\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+        assert_eq!(last_output(&display), Err(CommandOutputError::EmptyOutput));
+
+        // Command 4 starts running (133;C without 133;D): last_output must report
+        // CommandRunning rather than returning partial or previous output.
+        display.process(b"\x1b]133;B\x07sleep 5\x1b]133;C\x07\r\npartial");
+        assert_eq!(
+            last_output(&display),
+            Err(CommandOutputError::CommandRunning)
+        );
+
+        // Alternate screen rejects both queries cleanly.
+        display.process(b"\x1b[?1049h");
+        assert_eq!(
+            last_output(&display),
+            Err(CommandOutputError::AlternateScreen)
+        );
+        assert_eq!(
+            navigated_output(&display),
+            Err(CommandOutputError::AlternateScreen)
+        );
     }
 }

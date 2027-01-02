@@ -23,6 +23,21 @@ pub(crate) use shell::configure;
 // process repeatedly sends OSC updates without printing any new lines.
 const MAX_MARKS: usize = crate::HISTORY + 300;
 
+/// Reason why a marked command block's output cannot be copied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandOutputError {
+    /// A full-screen program currently owns the alternate screen.
+    AlternateScreen,
+    /// No executed OSC 133 / 633 command block is retained in scrollback.
+    NoMarkedCommand,
+    /// No prompt block is actively selected via prompt navigation.
+    NoNavigatedPrompt,
+    /// The target command block has started (`133;C`) without finishing.
+    CommandRunning,
+    /// The target command block completed without non-whitespace output.
+    EmptyOutput,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Mark {
     /// First row of the prompt, or command start if the shell omits A.
@@ -83,6 +98,10 @@ impl Marks {
 
     pub(super) fn latest(&self) -> Option<&Mark> {
         self.rows.back()
+    }
+
+    pub(crate) fn latest_executed(&self) -> Option<&Mark> {
+        self.rows.iter().rev().find(|m| m.executed.is_some())
     }
 
     pub fn clear(&mut self) {
