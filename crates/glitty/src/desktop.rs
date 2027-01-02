@@ -100,6 +100,77 @@ enum Pending {
     Quit(usize),
 }
 
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_unsafe_paste_control(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\x1b')) || is_bidi_control(c)
+}
+
+fn visible_paste_char(c: char) -> char {
+    match c {
+        '\n' => '↵',
+        '\r' => '␍',
+        '\t' => '␉',
+        '\x1b' => '␛',
+        '\0'..='\x1f' => char::from_u32(0x2400 + c as u32).unwrap_or(char::REPLACEMENT_CHARACTER),
+        '\x7f' => '␡',
+        _ if c.is_control() || is_bidi_control(c) => char::REPLACEMENT_CHARACTER,
+        _ => c,
+    }
+}
+
+fn paste_reasons(text: &str) -> String {
+    let mut reasons = Vec::new();
+    if text.contains(['\n', '\r']) {
+        reasons.push("line breaks may run commands");
+    }
+    if text.contains('\x1b') {
+        reasons.push("contains ESC sequences");
+    }
+    if text.chars().any(is_bidi_control) {
+        reasons.push("contains bidirectional text overrides");
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\x1b'))
+    {
+        reasons.push("contains terminal control characters");
+    }
+    if text.len() > 4096 {
+        reasons.push("exceeds 4096 bytes");
+    }
+    if reasons.is_empty() {
+        "review before sending".into()
+    } else {
+        reasons.join("; ")
+    }
+}
+
+fn paste_line_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut breaks = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                breaks += 1;
+                if bytes.get(i + 1) == Some(&b'\n') {
+                    i += 1;
+                }
+            }
+            b'\n' => breaks += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    1 + breaks
+}
+
 impl Pending {
     fn description(&self) -> String {
         match self {
@@ -107,20 +178,17 @@ impl Pending {
                 let mut preview = text
                     .chars()
                     .take(130)
-                    .map(|c| match c {
-                        '\n' => '↵',
-                        '\r' => '␍',
-                        '\x1b' => '␛',
-                        _ if c.is_control() => ' ',
-                        _ => c,
-                    })
+                    .map(visible_paste_char)
                     .collect::<String>();
                 if text.chars().nth(130).is_some() {
                     preview.push('…');
                 }
+                let lines = paste_line_count(text);
+                let reasons = paste_reasons(text);
                 format!(
-                    "Paste {} bytes? Line breaks may run commands.\n\n{preview}",
-                    text.len()
+                    "Paste {} bytes ({lines} line{})? Warning: {reasons}.\n\n{preview}",
+                    text.len(),
+                    if lines == 1 { "" } else { "s" }
                 )
             }
             Self::CloseTab(id, n) => format!("Close tab {id} and its {n} running sessions?"),
@@ -208,7 +276,7 @@ struct Desktop {
 }
 
 fn needs_confirmation(s: &str) -> bool {
-    s.contains(['\n', '\r', '\x1b']) || s.len() > 4096
+    s.contains(['\n', '\r', '\x1b']) || s.len() > 4096 || s.chars().any(is_unsafe_paste_control)
 }
 
 impl Desktop {
@@ -1648,12 +1716,28 @@ pub(crate) fn run_with(cmd: Command, restore: bool, forced: Option<Backend>) -> 
 
 #[test]
 fn paste_guard_detects_control_and_size_boundaries() {
-    assert!(!needs_confirmation("普通文本"));
+    assert!(!needs_confirmation("普通文本\twith\ttabs"));
     assert!(!needs_confirmation(&"x".repeat(4096)));
-    for s in ["one\ntwo", "one\r", "\x1b[201~"] {
-        assert!(needs_confirmation(s));
+    for s in [
+        "one\ntwo",
+        "one\r",
+        "\x1b[201~",
+        "echo\x03",
+        "safe\u{202e}evil",
+    ] {
+        assert!(needs_confirmation(s), "{s:?}");
     }
     assert!(needs_confirmation(&"x".repeat(4097)));
+    let desc = Pending::Paste(1, "rm\x03\u{202e}\n\x1b[2J".into()).description();
+    assert!(desc.contains("line breaks may run commands"));
+    assert!(desc.contains("contains ESC sequences"));
+    assert!(desc.contains("contains bidirectional text overrides"));
+    assert!(desc.contains("contains terminal control characters"));
+    assert!(desc.contains('␃') && desc.contains('␛') && desc.contains('↵'));
+    let cr_only = Pending::Paste(1, "one\rtwo".into()).description();
+    assert!(cr_only.starts_with("Paste 7 bytes (2 lines)?"));
+    let crlf = Pending::Paste(1, "one\r\ntwo".into()).description();
+    assert!(crlf.starts_with("Paste 8 bytes (2 lines)?"));
 }
 
 #[cfg(test)]
