@@ -1,6 +1,6 @@
 //! Preserve interactive host options. Do not turn scripts or command
 //! invocations into interactive shells, or opt users out of their profile.
-use portable_pty::CommandBuilder;
+use super::CommandBuilder;
 use std::path::Path;
 
 pub(super) const POWERSHELL: &str = include_str!("shell_integration.ps1");

@@ -16,12 +16,50 @@ pub(super) fn run(
     startup: &mut launch::Startup,
     poll: &Arc<Poller>,
 ) -> io::Result<Option<i32>> {
-    let program = spec
-        .program
+    // An empty string and removal have different shell semantics. Never
+    // silently inherit a variable the caller explicitly asked to remove.
+    for value in spec.env.values() {
+        if value.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Removing environment variables requires the portable PTY driver",
+            ));
+        }
+    }
+    let mut shell_cmd = marks::ShellCommand::from_spec(spec);
+    #[cfg(unix)]
+    if fixture {
+        shell_cmd.env("HISTFILE", "/dev/null");
+    }
+    // Shells read their startup files asynchronously after spawn.
+    // Retain temporary init scripts until after the PTY loop exits.
+    let startup_files = marks::configure(
+        &mut shell_cmd,
+        &spec.program,
+        fixture,
+        worker.shell_integration,
+    );
+    let [exe, raw_args @ ..] = shell_cmd.get_argv().as_slice() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Missing PTY program",
+        ));
+    };
+    let program = exe
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "PTY program is not UTF-8"))?;
+    let mut args = Vec::with_capacity(raw_args.len());
+    for arg in raw_args {
+        args.push(
+            arg.to_str()
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "PTY argument is not UTF-8")
+                })?
+                .to_owned(),
+        );
+    }
     let mut options = tty::Options {
-        shell: Some(tty::Shell::new(program.to_owned(), spec.args.clone())),
+        shell: Some(tty::Shell::new(program.to_owned(), args)),
         working_directory: Some(spec.cwd.clone()),
         env: [
             ("TERM".into(), "xterm-256color".into()),
@@ -32,23 +70,33 @@ pub(super) fn run(
         escape_args: true,
         ..Default::default()
     };
-    // An empty string and removal have different shell semantics. Never
-    // silently inherit a variable the caller explicitly asked to remove.
-    for (name, value) in &spec.env {
-        let value = value.as_ref().ok_or_else(|| {
+    for (name, value) in shell_cmd.overrides() {
+        let key = name.to_str().ok_or_else(|| {
             io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Removing environment variables requires the portable PTY driver",
+                io::ErrorKind::InvalidInput,
+                "Environment variable name is not UTF-8",
             )
         })?;
-        options.env.insert(name.clone(), value.clone());
+        match value {
+            Some(val) => {
+                let val = val.to_str().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Environment variable value is not UTF-8",
+                    )
+                })?;
+                options.env.insert(key.to_owned(), val.to_owned());
+            }
+            None => {
+                options.env.remove(key);
+                if key == "GLITTY_ORIGINAL_ZDOTDIR" && std::env::var_os(key).is_some() {
+                    options
+                        .env
+                        .insert("GLITTY_ZSH_HAD_ZDOTDIR".into(), "0".into());
+                }
+            }
+        }
     }
-    #[cfg(unix)]
-    if fixture {
-        options.env.insert("HISTFILE".into(), "/dev/null".into());
-    }
-    #[cfg(windows)]
-    let _ = fixture;
 
     let mut pty = tty::new(&options, spec.geometry.window(), 0)?;
     // SAFETY: this worker owns the PTY until after deregistration.
@@ -72,6 +120,7 @@ pub(super) fn run(
     );
     drop(monitor);
     let _ = pty.deregister(poll);
+    drop(startup_files);
     result
 }
 

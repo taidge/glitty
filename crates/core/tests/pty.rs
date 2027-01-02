@@ -210,3 +210,46 @@ fn conpty_png_preview() {
     s.configure(Default::default());
     assert!(!s.has_image());
 }
+
+#[test]
+fn alacritty_driver_automatic_shell_integration_emits_marks_and_cwd() {
+    use glitty_core::{Driver, default_shell};
+    let temp = tempfile::tempdir().unwrap();
+    let sub = temp.path().join("child");
+    let roaming = temp.path().join("roaming");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&roaming).unwrap();
+    let mut session = Session::builder(default_shell())
+        .args(["-NoLogo", "-NoProfile"])
+        .cwd(temp.path())
+        .driver(Driver::Alacritty)
+        .shell_integration(true)
+        .env("GLITTY_SHELL_INTEGRATION", "1")
+        .env("USERPROFILE", temp.path().to_str().unwrap())
+        .env("APPDATA", roaming.to_str().unwrap())
+        .geometry(Geometry::new(120, 20, 8., 18.))
+        .spawn()
+        .unwrap();
+    wait_for(&mut session, ">");
+    session.input("Set-Location -LiteralPath child; Write-Output ('AUTO-' + 'HOOK')\r".into());
+    wait_for(&mut session, "AUTO-HOOK");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while session.last_command_output().as_deref() != Ok("AUTO-HOOK") {
+        assert!(
+            Instant::now() < deadline,
+            "expected marked output, got {:?}",
+            session.last_command_output()
+        );
+        session.poll();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        session.directory().unwrap().canonicalize().unwrap(),
+        sub.canonicalize().unwrap()
+    );
+    assert_eq!(session.exit_status(), Some(0));
+    session
+        .close()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+}

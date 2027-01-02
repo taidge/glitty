@@ -2,12 +2,12 @@
 # declarations and shell options survive startup.
 typeset -g __glitty_stage_dir="$ZDOTDIR"
 typeset -g __glitty_fixture="${GLITTY_ZSH_FIXTURE-0}"
-if (( ${+GLITTY_ORIGINAL_ZDOTDIR} )); then
+if (( ${+GLITTY_ORIGINAL_ZDOTDIR} )) && [[ ${GLITTY_ZSH_HAD_ZDOTDIR-1} == 1 ]]; then
     ZDOTDIR=$GLITTY_ORIGINAL_ZDOTDIR
 else
     unset ZDOTDIR
 fi
-unset GLITTY_ORIGINAL_ZDOTDIR GLITTY_ZSH_FIXTURE
+unset GLITTY_ORIGINAL_ZDOTDIR GLITTY_ZSH_HAD_ZDOTDIR GLITTY_ZSH_FIXTURE
 
 __glitty_history_guard() {
     if [[ $__glitty_fixture == 1 ]]; then

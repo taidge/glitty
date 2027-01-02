@@ -85,3 +85,48 @@ fn unix_png_and_negotiated_keyboard_round_trip() {
     s.key("c", true, false, false);
     wait(&mut s, "1b 5b 39 39 3b 35 75", true);
 }
+
+#[test]
+fn alacritty_driver_automatic_bash_integration_emits_marks_and_cwd() {
+    use glitty_core::Driver;
+    use std::path::PathBuf;
+    let Some(bash) = ["/bin/bash", "/usr/bin/bash"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let sub = temp.path().join("child");
+    std::fs::create_dir_all(&sub).unwrap();
+    let mut s = Session::builder(bash)
+        .cwd(temp.path())
+        .driver(Driver::Alacritty)
+        .shell_integration(true)
+        .env("GLITTY_SHELL_INTEGRATION", "1")
+        .env("HOME", temp.path().to_str().unwrap())
+        .env("HISTFILE", "/dev/null")
+        .geometry(Geometry::new(100, 16, 8., 18.))
+        .spawn()
+        .unwrap();
+    wait(&mut s, "$", false);
+    s.input("cd child && printf 'AUTO_%s\\n' HOOK\r".into());
+    wait(&mut s, "AUTO_HOOK", false);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while s.last_command_output().as_deref() != Ok("AUTO_HOOK") {
+        assert!(
+            Instant::now() < deadline,
+            "expected marked output, got {:?}",
+            s.last_command_output()
+        );
+        s.poll();
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(
+        s.directory().unwrap().canonicalize().unwrap(),
+        sub.canonicalize().unwrap()
+    );
+    assert_eq!(s.exit_status(), Some(0));
+    s.close().recv_timeout(Duration::from_secs(5)).unwrap();
+}

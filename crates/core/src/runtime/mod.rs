@@ -588,7 +588,6 @@ impl Drop for Terminal {
 
 #[cfg(any(feature = "pty-portable", feature = "pty-alacritty"))]
 pub(crate) struct Worker {
-    #[cfg(feature = "pty-portable")]
     pub(crate) shell_integration: bool,
     pub(crate) shared: Arc<Shared>,
     pub(crate) commands: Sender<Control>,

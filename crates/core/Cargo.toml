@@ -13,7 +13,7 @@ description = "Terminal sessions and Glory screen component for Glitty"
 [features]
 default = ["glory-view", "pty-alacritty"]
 glory-view = ["dep:glory", "dep:unicode-width"]
-pty-alacritty = ["dep:polling"]
+pty-alacritty = ["dep:polling", "dep:tempfile"]
 pty-portable = ["dep:portable-pty", "dep:tempfile"]
 
 [dependencies]
