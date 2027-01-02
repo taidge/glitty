@@ -58,6 +58,7 @@ fn zsh_preserves_unset_empty_and_custom_startup_directories() {
     ] {
         let (exe, mut cmd) = launch("zsh", args);
         cmd.env(ORIGINAL, "inherited placeholder");
+        cmd.env(HAD_ZDOTDIR, if original.is_some() { "0" } else { "1" });
         if let Some(value) = original {
             cmd.env("ZDOTDIR", value);
         }
@@ -66,6 +67,10 @@ fn zsh_preserves_unset_empty_and_custom_startup_directories() {
         assert_eq!(cmd.get_argv().len(), 2);
         assert_eq!(cmd.get_argv()[1], flag);
         assert_eq!(cmd.get_env(ORIGINAL), original.map(OsStr::new));
+        assert_eq!(
+            cmd.get_env(HAD_ZDOTDIR),
+            Some(OsStr::new(if original.is_some() { "1" } else { "0" }))
+        );
         assert_eq!(cmd.get_env("ZDOTDIR"), Some(path.as_os_str()));
         assert_eq!(cmd.get_env(FIXTURE), Some(OsStr::new("0")));
         assert_eq!(fs::read_dir(&path).unwrap().count(), 4);

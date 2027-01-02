@@ -16,12 +16,54 @@ pub(super) fn run(
     startup: &mut launch::Startup,
     poll: &Arc<Poller>,
 ) -> io::Result<Option<i32>> {
-    let program = spec
-        .program
+    // An empty string and removal have different shell semantics. Never
+    // silently inherit a variable the caller explicitly asked to remove.
+    for value in spec.env.values() {
+        if value.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Removing environment variables requires the portable PTY driver",
+            ));
+        }
+    }
+    let mut shell_cmd = marks::ShellCommand::from_spec(spec);
+    #[cfg(unix)]
+    if fixture {
+        shell_cmd.env("HISTFILE", "/dev/null");
+    }
+    // Shells read their startup files asynchronously after spawn.
+    // Retain temporary init scripts until after the PTY loop exits.
+    let startup_files = marks::configure(
+        &mut shell_cmd,
+        &spec.program,
+        fixture,
+        worker.shell_integration,
+    );
+    let [exe, raw_args @ ..] = shell_cmd.get_argv().as_slice() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Missing PTY program",
+        ));
+    };
+    let raw_program = exe
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "PTY program is not UTF-8"))?;
+    #[cfg(windows)]
+    let program = quote_windows_program(raw_program)?;
+    #[cfg(not(windows))]
+    let program = raw_program.to_owned();
+    let mut args = Vec::with_capacity(raw_args.len());
+    for arg in raw_args {
+        args.push(
+            arg.to_str()
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "PTY argument is not UTF-8")
+                })?
+                .to_owned(),
+        );
+    }
     let mut options = tty::Options {
-        shell: Some(tty::Shell::new(program.to_owned(), spec.args.clone())),
+        shell: Some(tty::Shell::new(program, args)),
         working_directory: Some(spec.cwd.clone()),
         env: [
             ("TERM".into(), "xterm-256color".into()),
@@ -32,23 +74,28 @@ pub(super) fn run(
         escape_args: true,
         ..Default::default()
     };
-    // An empty string and removal have different shell semantics. Never
-    // silently inherit a variable the caller explicitly asked to remove.
-    for (name, value) in &spec.env {
-        let value = value.as_ref().ok_or_else(|| {
+    for (name, value) in shell_cmd.overrides() {
+        let key = name.to_str().ok_or_else(|| {
             io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Removing environment variables requires the portable PTY driver",
+                io::ErrorKind::InvalidInput,
+                "Environment variable name is not UTF-8",
             )
         })?;
-        options.env.insert(name.clone(), value.clone());
+        match value {
+            Some(val) => {
+                let val = val.to_str().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Environment variable value is not UTF-8",
+                    )
+                })?;
+                options.env.insert(key.to_owned(), val.to_owned());
+            }
+            None => {
+                options.env.remove(key);
+            }
+        }
     }
-    #[cfg(unix)]
-    if fixture {
-        options.env.insert("HISTFILE".into(), "/dev/null".into());
-    }
-    #[cfg(windows)]
-    let _ = fixture;
 
     let mut pty = tty::new(&options, spec.geometry.window(), 0)?;
     // SAFETY: this worker owns the PTY until after deregistration.
@@ -72,7 +119,32 @@ pub(super) fn run(
     );
     drop(monitor);
     let _ = pty.deregister(poll);
+    drop(startup_files);
     result
+}
+
+/// Alacritty's Windows ConPTY backend passes `Shell::program` verbatim into
+/// `CreateProcessW(NULL, lpCommandLine, ...)`. Quote paths containing spaces
+/// or tabs (without double-quoting pre-quoted strings) to prevent CWE-428
+/// unquoted search-path hijacking and UCRT `argv[0]` splitting.
+#[cfg(any(windows, test))]
+fn quote_windows_program(program: &str) -> io::Result<String> {
+    let inner = if program.len() >= 2 && program.starts_with('"') && program.ends_with('"') {
+        &program[1..program.len() - 1]
+    } else {
+        program
+    };
+    if inner.is_empty() || inner.contains('"') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid quotes in PTY program path",
+        ));
+    }
+    if inner.contains([' ', '\t']) {
+        Ok(format!("\"{inner}\""))
+    } else {
+        Ok(inner.to_owned())
+    }
 }
 
 fn drive(
@@ -316,5 +388,33 @@ mod tests {
         let mut tail = start.to_vec();
         assert!(!pending.write(&mut tail, &h.writes).unwrap());
         assert_eq!(tail, b"\x1b[200~ok\x1b[201~");
+    }
+
+    #[test]
+    fn windows_program_paths_with_spaces_are_quoted_once_and_embedded_quotes_rejected() {
+        assert_eq!(
+            quote_windows_program(r"C:\Program Files\PowerShell\7\pwsh.exe").unwrap(),
+            r#""C:\Program Files\PowerShell\7\pwsh.exe""#
+        );
+        assert_eq!(
+            quote_windows_program(r#""C:\Program Files\PowerShell\7\pwsh.exe""#).unwrap(),
+            r#""C:\Program Files\PowerShell\7\pwsh.exe""#
+        );
+        assert_eq!(
+            quote_windows_program(r"C:\Windows\System32\cmd.exe").unwrap(),
+            r"C:\Windows\System32\cmd.exe"
+        );
+        for bad in [
+            "",
+            "\"\"",
+            r#"C:\bad"quote\pwsh.exe"#,
+            r#""C:\unclosed.exe"#,
+        ] {
+            assert_eq!(
+                quote_windows_program(bad).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{bad:?}"
+            );
+        }
     }
 }

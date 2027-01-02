@@ -122,7 +122,7 @@ impl SessionBuilder {
         self.replay = Some(text.into());
         self
     }
-    /// Only the portable driver can install startup scripts.
+    /// Inject startup scripts for interactive PowerShell, Bash, Zsh or Fish launches.
     pub fn shell_integration(mut self, enabled: bool) -> Self {
         self.shell_integration = enabled;
         self
@@ -177,13 +177,6 @@ impl SessionBuilder {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Alacritty cannot unset environment variables",
-            ));
-        }
-        #[cfg(feature = "pty-alacritty")]
-        if driver == Driver::Alacritty && self.shell_integration {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Startup scripts require the portable driver",
             ));
         }
         let geometry = spec.geometry;

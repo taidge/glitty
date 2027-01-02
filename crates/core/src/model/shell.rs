@@ -1,16 +1,133 @@
 //! Integration for interactive launches only. PowerShell receives a fixed
 //! startup argument. Bash, Zsh and Fish read private session-scoped files.
-use portable_pty::CommandBuilder;
 use std::{
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     path::Path,
 };
 use tempfile::{NamedTempFile, TempPath};
 
+/// Driver-neutral command state shared by the polling Alacritty PTY backend
+/// and the blocking portable-pty backend during shell startup configuration.
+#[derive(Clone, Debug)]
+pub(crate) struct ShellCommand {
+    argv: Vec<OsString>,
+    base_env: BTreeMap<OsString, OsString>,
+    overrides: BTreeMap<OsString, Option<OsString>>,
+}
+
+impl ShellCommand {
+    pub(crate) fn new(program: impl AsRef<OsStr>) -> Self {
+        Self {
+            argv: vec![program.as_ref().to_os_string()],
+            base_env: std::env::vars_os().collect(),
+            overrides: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn from_spec(spec: &crate::LaunchSpec) -> Self {
+        let mut cmd = Self::new(&spec.program);
+        cmd.args(&spec.args);
+        for (name, value) in &spec.env {
+            match value {
+                Some(val) => cmd.env(name, val),
+                None => cmd.env_remove(name),
+            }
+        }
+        cmd
+    }
+
+    pub(crate) fn arg(&mut self, arg: impl AsRef<OsStr>) {
+        self.argv.push(arg.as_ref().to_os_string());
+    }
+
+    pub(crate) fn args(&mut self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) {
+        self.argv
+            .extend(args.into_iter().map(|a| a.as_ref().to_os_string()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cwd(&mut self, _: impl AsRef<OsStr>) {}
+
+    #[cfg(test)]
+    pub(crate) fn env_clear(&mut self) {
+        self.base_env.clear();
+        self.overrides.clear();
+    }
+
+    fn clear_case_variants(&mut self, key: &OsStr) {
+        #[cfg(windows)]
+        if let Some(target) = key.to_str() {
+            self.overrides.retain(|existing, _| {
+                existing
+                    .to_str()
+                    .is_none_or(|k| !k.eq_ignore_ascii_case(target) || existing == key)
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = key;
+    }
+
+    pub(crate) fn env(&mut self, key: impl AsRef<OsStr>, val: impl AsRef<OsStr>) {
+        let key = key.as_ref();
+        self.clear_case_variants(key);
+        self.overrides
+            .insert(key.to_os_string(), Some(val.as_ref().to_os_string()));
+    }
+
+    pub(crate) fn env_remove(&mut self, key: impl AsRef<OsStr>) {
+        let key = key.as_ref();
+        self.clear_case_variants(key);
+        self.overrides.insert(key.to_os_string(), None);
+    }
+
+    pub(crate) fn get_env(&self, key: &str) -> Option<&OsStr> {
+        let os_key = OsStr::new(key);
+        if let Some(value) = self.overrides.get(os_key) {
+            return value.as_deref();
+        }
+        #[cfg(windows)]
+        if let Some((_, value)) = self
+            .overrides
+            .iter()
+            .find(|(k, _)| k.to_str().is_some_and(|s| s.eq_ignore_ascii_case(key)))
+        {
+            return value.as_deref();
+        }
+        if let Some(value) = self.base_env.get(os_key) {
+            return Some(value.as_os_str());
+        }
+        #[cfg(windows)]
+        if let Some((_, value)) = self
+            .base_env
+            .iter()
+            .find(|(k, _)| k.to_str().is_some_and(|s| s.eq_ignore_ascii_case(key)))
+        {
+            return Some(value.as_os_str());
+        }
+        None
+    }
+
+    pub(crate) fn get_argv(&self) -> &Vec<OsString> {
+        &self.argv
+    }
+
+    pub(crate) fn get_argv_mut(&mut self) -> &mut Vec<OsString> {
+        &mut self.argv
+    }
+
+    pub(crate) fn overrides(&self) -> &BTreeMap<OsString, Option<OsString>> {
+        &self.overrides
+    }
+}
+
+pub(crate) type CommandBuilder = ShellCommand;
+
 #[cfg(any(unix, test))]
 #[path = "unix_shell.rs"]
 mod unix_shell;
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, feature = "pty-portable"))]
 #[path = "unix_shell_pty_tests.rs"]
 mod unix_shell_pty_tests;
 
@@ -35,7 +152,7 @@ impl AsRef<Path> for Startup {
 #[cfg(test)]
 #[path = "bash_launch_tests.rs"]
 mod bash_launch_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "pty-portable"))]
 #[path = "bash_pty_tests.rs"]
 mod bash_pty_tests;
 #[path = "powershell.rs"]

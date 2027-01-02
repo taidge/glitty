@@ -13,11 +13,11 @@ use alacritty_terminal::{
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
-#[cfg(feature = "pty-portable")]
+#[cfg(any(feature = "pty-portable", feature = "pty-alacritty"))]
 #[path = "shell.rs"]
 mod shell;
-#[cfg(feature = "pty-portable")]
-pub(crate) use shell::configure;
+#[cfg(any(feature = "pty-portable", feature = "pty-alacritty"))]
+pub(crate) use shell::{ShellCommand, configure};
 
 // Cover the entire scrollback and the maximum live screen, even when a
 // process repeatedly sends OSC updates without printing any new lines.

@@ -216,7 +216,6 @@ pub(crate) fn launch(
         .map_err(|e| e.to_string())?;
 
     let worker = Worker {
-        #[cfg(feature = "pty-portable")]
         shell_integration: options.shell_integration,
         shared: shared.clone(),
         commands: commands.clone(),

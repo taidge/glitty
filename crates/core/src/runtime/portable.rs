@@ -14,26 +14,31 @@ impl Worker {
     ) -> Result<Option<i32>, String> {
         let initial = launch::pty_size(spec.geometry);
         let program = &spec.program;
-        let mut command = CommandBuilder::new(program);
+        let mut shell_cmd = marks::ShellCommand::from_spec(spec);
+        #[cfg(unix)]
+        if fixture {
+            shell_cmd.env("HISTFILE", "/dev/null");
+        }
+        // Shells read their startup files asynchronously after spawn.
+        // Retain the guard until the child is reaped.
+        let _startup = marks::configure(&mut shell_cmd, program, fixture, self.shell_integration);
+
+        let [exe, args @ ..] = shell_cmd.get_argv().as_slice() else {
+            return Err("Missing PTY program".into());
+        };
+        let mut command = CommandBuilder::new(exe);
         command.cwd(&spec.cwd);
         command.env("PWD", &spec.cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        command.args(&spec.args);
-        for (name, value) in &spec.env {
+        command.args(args);
+        for (name, value) in shell_cmd.overrides() {
             if let Some(value) = value {
                 command.env(name, value);
             } else {
                 command.env_remove(name);
             }
         }
-        #[cfg(unix)]
-        if fixture {
-            command.env("HISTFILE", "/dev/null");
-        }
-        // Shells read their startup files asynchronously after spawn.
-        // Retain the guard until the child is reaped.
-        let _startup = marks::configure(&mut command, program, fixture, self.shell_integration);
 
         let pair = native_pty_system()
             .openpty(initial)
