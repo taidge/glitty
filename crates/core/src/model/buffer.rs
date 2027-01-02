@@ -1,5 +1,6 @@
 //! A frozen view of a terminal. Inspect the native grid directly, without
 //! scrolling it or retaining a second copy of its text and cell mappings.
+pub use crate::cwd::{PathFlavor, ReportedDirectory, ReportedLocation};
 use crate::{
     Frame, Hit, Point,
     links::{self, Link, View},
@@ -136,6 +137,19 @@ impl Buffer {
         (self.base..=self.bottom())
             .contains(&row)
             .then(|| self.directories.at(row))
+    }
+
+    /// Most recently reported shell location, preserving remote SSH hosts
+    /// and POSIX/Windows syntax independently of the local host OS.
+    pub fn reported_directory(&self) -> &ReportedDirectory {
+        self.directories.current_reported()
+    }
+
+    /// Resolve a platform-neutral reported location for an absolute row.
+    pub fn reported_directory_at(&self, row: usize) -> Option<ReportedDirectory> {
+        (self.base..=self.bottom())
+            .contains(&row)
+            .then(|| self.directories.reported_at(row))
     }
 
     fn latest(&self) -> usize {

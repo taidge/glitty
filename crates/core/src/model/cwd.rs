@@ -11,26 +11,94 @@ pub enum Directory {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum PathFlavor {
+    Posix,
+    Windows,
+}
+
+/// Sanitized directory location reported via OSC 7, OSC 633 or OSC 1337,
+/// preserved across host platforms and remote SSH authorities.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct ReportedLocation {
+    pub host: Option<Arc<str>>,
+    pub path: Arc<str>,
+    pub flavor: PathFlavor,
+}
+
+impl ReportedLocation {
+    /// Whether the reported authority omits a host or names this machine.
+    pub fn is_local_host(&self) -> bool {
+        self.host.as_deref().is_none_or(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || local_hostname().is_some_and(|name| host.eq_ignore_ascii_case(name))
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum ReportedDirectory {
+    #[default]
+    Launch,
+    Location(ReportedLocation),
+    Unavailable,
+}
+
+impl Directory {
+    /// Parse an OSC parameter list into a platform-neutral directory report
+    /// suitable for SSH, WSL and cross-platform terminal hosts.
+    pub fn parse_reported(params: &[&[u8]]) -> Option<ReportedDirectory> {
+        parse_pair(params).map(|(_, reported)| reported)
+    }
+}
+
 const MAX_BYTES: usize = 16 * 1024;
 
 /// Only a directory report supersedes a previous value. An explicit but
 /// unusable report must not send later links back to an earlier directory.
+#[cfg(test)]
 pub(crate) fn parse(params: &[&[u8]]) -> Option<Directory> {
-    let value = match params {
+    parse_pair(params).map(|(local, _)| local)
+}
+
+pub(crate) fn parse_pair(params: &[&[u8]]) -> Option<(Directory, ReportedDirectory)> {
+    match params {
         [b"633", b"P", property, ..] => {
             let raw = property.strip_prefix(b"Cwd=")?;
-            text(raw).map(unescape)
+            let parsed = text(raw).map(unescape);
+            let local_dir = parsed
+                .clone()
+                .and_then(local)
+                .unwrap_or(Directory::Unavailable);
+            let reported = parsed
+                .and_then(|v| reported_raw(&v))
+                .map_or(ReportedDirectory::Unavailable, ReportedDirectory::Location);
+            Some((local_dir, reported))
         }
         [b"1337", property, ..] => {
             // iTerm's CurrentDir takes a literal path, not OSC 633 escapes.
             property.strip_prefix(b"CurrentDir=")?;
-            join(&params[1..])
-                .and_then(|bytes| text(&bytes)?.strip_prefix("CurrentDir=").map(str::to_owned))
+            let parsed = join(&params[1..])
+                .and_then(|bytes| text(&bytes)?.strip_prefix("CurrentDir=").map(str::to_owned));
+            let local_dir = parsed
+                .clone()
+                .and_then(local)
+                .unwrap_or(Directory::Unavailable);
+            let reported = parsed
+                .and_then(|v| reported_raw(&v))
+                .map_or(ReportedDirectory::Unavailable, ReportedDirectory::Location);
+            Some((local_dir, reported))
         }
-        [b"7", parts @ ..] => uri_path(parts),
-        _ => return None,
-    };
-    Some(value.and_then(local).unwrap_or(Directory::Unavailable))
+        [b"7", parts @ ..] => {
+            let local_dir = uri_path(parts)
+                .and_then(local)
+                .unwrap_or(Directory::Unavailable);
+            let reported = reported_uri(parts)
+                .map_or(ReportedDirectory::Unavailable, ReportedDirectory::Location);
+            Some((local_dir, reported))
+        }
+        _ => None,
+    }
 }
 
 fn text(raw: &[u8]) -> Option<&str> {
@@ -38,6 +106,106 @@ fn text(raw: &[u8]) -> Option<&str> {
         return None;
     }
     std::str::from_utf8(raw).ok()
+}
+
+fn valid_host(host: &str) -> bool {
+    host.is_empty()
+        || (!host.trim_matches('.').is_empty()
+            && !host.contains("..")
+            && !host.chars().any(|c| {
+                c.is_control()
+                    || c.is_whitespace()
+                    || matches!(c, '@' | '\\' | '/' | '?' | '#' | '%')
+            }))
+}
+
+fn reported_raw(value: &str) -> Option<ReportedLocation> {
+    let path = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value);
+    if path.is_empty()
+        || path.len() > MAX_BYTES
+        || path.chars().any(char::is_control)
+        || path.starts_with("//")
+        || path.starts_with(r"\\")
+    {
+        return None;
+    }
+    if path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && path.as_bytes().get(1) == Some(&b':')
+        && matches!(path.as_bytes().get(2), Some(b'\\' | b'/'))
+        && !path[2..].contains(':')
+    {
+        return Some(ReportedLocation {
+            host: None,
+            path: Arc::from(path),
+            flavor: PathFlavor::Windows,
+        });
+    }
+    if path.starts_with('/') {
+        return Some(ReportedLocation {
+            host: None,
+            path: Arc::from(path),
+            flavor: PathFlavor::Posix,
+        });
+    }
+    None
+}
+
+fn decode_uri_path(path: &str) -> Option<String> {
+    if path.starts_with("//") || path.contains(['?', '#', '\\']) {
+        return None;
+    }
+    let mut decoded = Vec::with_capacity(path.len());
+    let mut bytes = path.as_bytes();
+    while let Some((&byte, rest)) = bytes.split_first() {
+        if byte == b'%' {
+            decoded.push(hex(rest)?);
+            bytes = &rest[2..];
+        } else {
+            decoded.push(byte);
+            bytes = rest;
+        }
+    }
+    let decoded = String::from_utf8(decoded).ok()?;
+    (!decoded.contains('\\') && !decoded.chars().any(char::is_control)).then_some(decoded)
+}
+
+fn reported_uri(parts: &[&[u8]]) -> Option<ReportedLocation> {
+    let bytes = join(parts)?;
+    let uri = text(&bytes)?;
+    let rest = uri.strip_prefix("file://")?;
+    let pos = rest.find('/')?;
+    let raw_host = &rest[..pos];
+    if !valid_host(raw_host) {
+        return None;
+    }
+    let decoded = decode_uri_path(&rest[pos..])?;
+    let host = (!raw_host.is_empty()).then(|| Arc::from(raw_host));
+    if decoded
+        .as_bytes()
+        .get(1)
+        .is_some_and(u8::is_ascii_alphabetic)
+        && decoded.as_bytes().get(2) == Some(&b':')
+        && decoded.as_bytes().get(3).is_none_or(|&b| b == b'/')
+        && !decoded[3..].contains(':')
+    {
+        let mut win = decoded[1..].replace('/', "\\");
+        if win.len() == 2 {
+            win.push('\\');
+        }
+        return Some(ReportedLocation {
+            host,
+            path: Arc::from(win),
+            flavor: PathFlavor::Windows,
+        });
+    }
+    (decoded.starts_with('/') && !decoded.starts_with("//")).then(|| ReportedLocation {
+        host,
+        path: Arc::from(decoded),
+        flavor: PathFlavor::Posix,
+    })
 }
 
 fn local(value: String) -> Option<Directory> {
