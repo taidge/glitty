@@ -41,6 +41,7 @@ pub enum Action {
     Settings,
     Swap,
     Detach,
+    MergePane,
     Find,
     EndFind,
     ClearFind,
@@ -533,6 +534,7 @@ impl Desktop {
                     | Action::Prev
                     | Action::Split(_)
                     | Action::Detach
+                    | Action::MergePane
                     | Action::ClosePane
                     | Action::Close(_)
                     | Action::CloseTab
@@ -706,6 +708,60 @@ impl Desktop {
                             zoom: false,
                         },
                     );
+                    self.notice = None;
+                }
+            }
+            Action::MergePane => {
+                fn layout_depth(layout: &Layout) -> u8 {
+                    match layout {
+                        Layout::Leaf(_) => 0,
+                        Layout::Split { children, .. } => {
+                            1 + layout_depth(&children[0]).max(layout_depth(&children[1]))
+                        }
+                    }
+                }
+                if self.tabs.len() < 2 {
+                    self.notify("Open another tab to move this pane into");
+                } else {
+                    let target = (self.active + 1) % self.tabs.len();
+                    let target_tab_id = self.tabs[target].id;
+                    let focused = self.tab().focused;
+                    let dest_focus = self.tabs[target].focused;
+                    let candidate = [Axis::Columns, Axis::Rows].into_iter().find_map(|axis| {
+                        let mut next = self.tabs[target].layout.clone();
+                        next.split(dest_focus, focused, axis);
+                        (layout_depth(&next) <= 16 && self.fits(&next)).then_some(next)
+                    });
+                    let Some(next_layout) = candidate else {
+                        self.notify("Not enough room in the next tab to merge this pane");
+                        return false;
+                    };
+                    let pane =
+                        if let Some(surviving) = self.tabs[self.active].layout.remove(focused) {
+                            let src = &mut self.tabs[self.active];
+                            let pane = src.panes.remove(&focused).unwrap();
+                            src.focused = surviving;
+                            src.zoom = false;
+                            src.resize(self.area, self.cell);
+                            pane
+                        } else {
+                            let mut removed = self.tabs.remove(self.active);
+                            removed.panes.remove(&focused).unwrap()
+                        };
+                    let dst_index = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.id == target_tab_id)
+                        .unwrap();
+                    // `focused` remains the active window pane before and after
+                    // the transfer, while background siblings stay unfocused.
+                    let dst = &mut self.tabs[dst_index];
+                    dst.panes.insert(focused, pane);
+                    dst.layout = next_layout;
+                    dst.focused = focused;
+                    dst.zoom = false;
+                    dst.resize(self.area, self.cell);
+                    self.active = dst_index;
                     self.notice = None;
                 }
             }
@@ -1714,6 +1770,17 @@ fn check_model(d: &mut Desktop) {
     d.action(Action::Detach);
     assert_eq!(d.tabs.len(), 2);
     assert_eq!(d.tabs[0].panes.len(), 2);
+    assert_eq!(d.tab().focused, third);
+    assert!(d.pane().read_only);
+    // Merge the single-pane tab back into the existing split tab and detach again,
+    // preserving the live session and its read-only state across both transfers.
+    d.action(Action::MergePane);
+    assert_eq!(d.tabs.len(), 1);
+    assert_eq!(d.tabs[0].panes.len(), 3);
+    assert_eq!(d.tab().focused, third);
+    assert!(d.pane().read_only);
+    d.action(Action::Detach);
+    assert_eq!(d.tabs.len(), 2);
     assert_eq!(d.tab().focused, third);
     assert!(d.pane().read_only);
     d.action(Action::Rename(d.tab().id, "  测试  ".into()));
