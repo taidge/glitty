@@ -489,6 +489,11 @@ impl Session {
         true
     }
     pub fn select(&self, col: usize, row: usize, right: bool, clicks: u8) {
+        self.select_with(col, row, right, clicks, false);
+    }
+    /// Update or start a selection, using rectangular column selection when
+    /// `block` is true on a single-click drag (`Alt+Drag`).
+    pub fn select_with(&self, col: usize, row: usize, right: bool, clicks: u8, block: bool) {
         let mut term = self.model();
         self.invalidate();
         term.navigated = None;
@@ -506,6 +511,7 @@ impl Session {
             }
         } else {
             let kind = match clicks {
+                1 if block => SelectionType::Block,
                 1 => SelectionType::Simple,
                 2 => SelectionType::Semantic,
                 _ => SelectionType::Lines,
@@ -513,9 +519,75 @@ impl Session {
             term.selection = Some(Selection::new(kind, point, side));
         }
     }
+    /// Resolve a validated HTTP(S) URL or `file:line:col` link at viewport-local
+    /// `(col, row)` together with that row's tracked local working directory,
+    /// without cloning retained scrollback.
+    pub fn link_at_viewport(
+        &self,
+        col: usize,
+        row: usize,
+    ) -> Option<(crate::links::Link, Option<PathBuf>)> {
+        let (line, view, dir) = {
+            let state = self.model();
+            link_candidate(&state, col, row)?
+        };
+        let link = line.resolve()?;
+        let state = self.model();
+        crate::buffer::matches_view(
+            state.term.grid(),
+            *state.term.mode(),
+            state.base(),
+            state.revision,
+            view,
+        )
+        .then_some((link, dir))
+    }
     pub fn selected(&self) -> Option<String> {
         self.model().selection_to_string()
     }
+}
+
+fn link_candidate(
+    state: &Display,
+    col: usize,
+    row: usize,
+) -> Option<(
+    crate::buffer::LogicalLine,
+    crate::links::View,
+    Option<PathBuf>,
+)> {
+    let grid = state.term.grid();
+    let rows = grid.screen_lines();
+    let cols = grid.columns();
+    if row >= rows || col >= cols {
+        return None;
+    }
+    let top = state
+        .base()
+        .saturating_add(grid.history_size())
+        .saturating_sub(grid.display_offset());
+    let view = crate::links::View {
+        top,
+        base: state.base(),
+        revision: state.revision,
+        cols,
+        rows,
+        alternate: state.term.mode().contains(TermMode::ALT_SCREEN),
+    };
+    let abs_row = top.saturating_add(row);
+    let line = crate::buffer::link_line(
+        grid,
+        *state.term.mode(),
+        state.base(),
+        state.revision,
+        view,
+        (abs_row, col),
+    )?;
+    let dir = match state.directory_at(abs_row) {
+        Some(crate::Directory::Local(path)) => Some(path.as_ref().clone()),
+        _ => None,
+    };
+    Some((line, view, dir))
 }
 
 #[cfg(test)]
@@ -584,5 +656,39 @@ mod tests {
             d.grid()[alacritty_terminal::index::Line(2)][Column(0)].c,
             'l'
         );
+    }
+
+    #[test]
+    fn viewport_link_candidate_and_rectangular_block_selection_work_on_grid() {
+        use alacritty_terminal::index::Line;
+        let mut d = fixture(100);
+        // On the 3x24 fixture grid, the 40-column third line soft-wraps across
+        // viewport rows 1..=2 and pushes "aa11bb" into Line(-1) scrollback.
+        d.process(b"aa11bb\r\ncc22dd\r\nhttps://example.com/docs src/lib.rs:19:4");
+        let mut block = Selection::new(
+            SelectionType::Block,
+            Point::new(Line(-1), Column(2)),
+            Side::Left,
+        );
+        block.update(Point::new(Line(0), Column(3)), Side::Right);
+        d.selection = Some(block);
+        assert_eq!(d.selection_to_string().as_deref(), Some("11\n22"));
+
+        // Viewport link lookup resolves both HTTP(S) URLs and soft-wrapped file:line:col targets.
+        let (web_line, _, _) = link_candidate(&d, 4, 1).unwrap();
+        assert_eq!(
+            web_line.resolve().unwrap().target,
+            crate::links::Target::Web("https://example.com/docs".into())
+        );
+        let (file_line, _, _) = link_candidate(&d, 4, 2).unwrap();
+        assert_eq!(
+            file_line.resolve().unwrap().target,
+            crate::links::Target::File {
+                path: PathBuf::from("src/lib.rs"),
+                line: 19,
+                column: 4,
+            }
+        );
+        assert!(link_candidate(&d, 99, 2).is_none());
     }
 }

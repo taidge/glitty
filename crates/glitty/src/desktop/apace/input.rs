@@ -376,6 +376,8 @@ impl Native {
             button,
             release,
             shift: self.modifiers.shift_key(),
+            ctrl: self.modifiers.control_key(),
+            alt: self.modifiers.alt_key(),
             wheel,
         });
     }

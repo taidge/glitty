@@ -301,7 +301,7 @@
       if (!id || !width) return;
       const r=view.getBoundingClientRect();
       send({pointer:{pane:Number(id[1]),...glittyControls.cell(r,width,height,e),
-                     clicks,button,release,shift:e.shiftKey,wheel}});
+                     clicks,button,release,shift:e.shiftKey,ctrl:e.ctrlKey,alt:e.altKey,wheel}});
     }
     let resize=null, pending=0;
     function sendDrag() {
