@@ -189,3 +189,65 @@ fn background_notifications_can_be_consumed_independently_of_repaints_and_titles
     assert_eq!(term.dynamic_title().as_deref(), Some("title"));
     assert!(term.shared.pending.load(Ordering::Acquire));
 }
+
+#[test]
+fn remote_and_cross_platform_locations_survive_scrollback_and_reflow_without_leaking_to_local_links()
+ {
+    use crate::buffer::{PathFlavor, ReportedDirectory, ReportedLocation};
+    let mut d = display(4, 36, 16);
+    d.process(
+        concat!(
+            "\x1b]7;file://prod-linux-01/var/log/%E4%B8%AD%20nginx\x07access.log\r\n",
+            "\x1b]633;P;Cwd=/etc/nginx/conf.d\x07default.conf\r\n",
+            "\x1b]7;file://win-build-02/D:/Builds/app%201\x07build.ps1\r\n",
+            "\x1b]633;P;Cwd=./relative\x07ignored.txt"
+        )
+        .as_bytes(),
+    );
+    // Remote authorities never satisfy the local filesystem trust boundary.
+    assert_eq!(d.directory(), &Directory::Unavailable);
+    assert_eq!(d.directory_at(0), Some(Directory::Unavailable));
+
+    d.update(Control::Resize(size(4, 14)));
+    d.update(Control::Resize(size(4, 36)));
+    let frozen = d.capture();
+    assert_eq!(
+        frozen.reported_directory_at(0),
+        Some(ReportedDirectory::Location(ReportedLocation {
+            host: Some(Arc::from("prod-linux-01")),
+            path: Arc::from("/var/log/中 nginx"),
+            flavor: PathFlavor::Posix,
+        }))
+    );
+    assert_eq!(
+        frozen.reported_directory_at(1),
+        Some(ReportedDirectory::Location(ReportedLocation {
+            host: None,
+            path: Arc::from("/etc/nginx/conf.d"),
+            flavor: PathFlavor::Posix,
+        }))
+    );
+    let win = ReportedLocation {
+        host: Some(Arc::from("win-build-02")),
+        path: Arc::from(r"D:\Builds\app 1"),
+        flavor: PathFlavor::Windows,
+    };
+    assert!(!win.is_local_host());
+    assert_eq!(
+        frozen.reported_directory_at(2),
+        Some(ReportedDirectory::Location(win))
+    );
+    assert_eq!(
+        frozen.reported_directory_at(3),
+        Some(ReportedDirectory::Unavailable)
+    );
+    assert_eq!(frozen.reported_directory(), &ReportedDirectory::Unavailable);
+    assert_eq!(
+        Directory::parse_reported(&[b"7", b"file:////fileserver/share"]),
+        Some(ReportedDirectory::Unavailable)
+    );
+    assert_eq!(
+        Directory::parse_reported(&[b"7", b"file://bad@host/etc"]),
+        Some(ReportedDirectory::Unavailable)
+    );
+}

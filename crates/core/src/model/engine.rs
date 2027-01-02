@@ -97,7 +97,7 @@ enum Boundary {
     ObserveImage,
     Image(Arc<[u8]>),
     Shell(u8, Option<Vec<u8>>),
-    Directory(Directory),
+    Directory(Directory, crate::cwd::ReportedDirectory),
     ColorQuery,
     Reset {
         title: bool,
@@ -122,8 +122,8 @@ impl vte::Perform for Boundary {
             && params.iter().any(|p| *p == b"?")
         {
             *self = Self::ColorQuery;
-        } else if let Some(dir) = crate::cwd::parse(params) {
-            *self = Self::Directory(dir);
+        } else if let Some((dir, reported)) = crate::cwd::parse_pair(params) {
+            *self = Self::Directory(dir, reported);
         } else if let [protocol, stage, rest @ ..] = params
             && matches!(*protocol, b"133" | b"633")
             && matches!(*stage, b"A" | b"B" | b"C" | b"D")
@@ -581,7 +581,7 @@ impl Display {
             if (split
                 || matches!(
                     boundary,
-                    Boundary::Shell(..) | Boundary::Directory(_) | Boundary::ColorQuery
+                    Boundary::Shell(..) | Boundary::Directory(..) | Boundary::ColorQuery
                 ))
                 && self.processor.sync_bytes_count() > 0
             {
@@ -651,11 +651,12 @@ impl Display {
                             self.directories.clear(self.base);
                         }
                     }
-                    Boundary::Directory(dir) => {
+                    Boundary::Directory(dir, reported) => {
                         if self.directory() != &dir {
                             self.activity.directory(&dir);
                         }
-                        self.directories.observe(self.term.grid(), self.base, dir)
+                        self.directories
+                            .observe(self.term.grid(), self.base, dir, reported)
                     }
                     Boundary::Image(bytes) => self.image = Some(bytes),
                     Boundary::Shell(stage, status) => {
